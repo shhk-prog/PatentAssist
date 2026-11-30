@@ -1,0 +1,21 @@
+# ビルド成果物
+build/
+*.app
+web/vendor/
+
+# macOS / エディタ
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+# ⚠ 未公開の特許原稿・ダウンロードした公報・調査データを誤って公開しないため
+#   PDF / Word / CSV / プロジェクト保存ファイルは Git に入れない
+*.pdf
+*.docx
+*.doc
+*.csv
+*.tsv
+特許調査_*.json
+samples/
+private/

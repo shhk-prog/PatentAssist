@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>特許 先行技術調査アシスタント</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f4f5f7; --panel:#fff; --ink:#1b2230; --sub:#5b6474; --line:#dde1e7; --line2:#eceff3;
+  --accent:#2f4bd8; --accent-soft:#e8ecfd;
+  --same:#c2410c; --same-bg:#fdeee6; --part:#a16207; --part-bg:#fdf5dc; --none:#64748b; --none-bg:#eef1f4;
+  --ok:#15803d; --radius:8px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Noto Sans JP",system-ui,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+header{background:#141a26;color:#fff;padding:14px 24px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:.02em}
+header .proj{color:#aab3c5;font-size:13px;flex:1;min-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .hbtn{background:#262f42;border:1px solid #39445c;color:#e5e9f2;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer}
+header .hbtn:hover{background:#313c55}
+#aiState{font-size:12px;padding:3px 8px;border-radius:99px;background:#262f42;color:#aab3c5}
+#aiState.on{background:#173d2a;color:#7fe0a6}
+nav.tabs{display:flex;gap:2px;padding:0 24px;background:#141a26;overflow-x:auto}
+nav.tabs button{background:none;border:0;color:#8f9ab0;padding:10px 16px 11px;cursor:pointer;border-bottom:3px solid transparent;white-space:nowrap;font-size:13.5px}
+nav.tabs button .n{display:inline-block;width:20px;height:20px;line-height:20px;text-align:center;border-radius:50%;background:#262f42;font-size:11px;margin-right:6px}
+nav.tabs button.active{color:#fff;border-bottom-color:#6d84ff}
+nav.tabs button.active .n{background:#6d84ff;color:#fff}
+main{max-width:1240px;margin:0 auto;padding:22px 24px 80px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:16px}
+.panel h2{font-size:15px;margin:0 0 4px}
+.panel h3{font-size:13.5px;margin:16px 0 6px;color:var(--sub)}
+.desc{color:var(--sub);font-size:12.5px;margin:0 0 12px}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:4px;min-width:160px}
+.field label{font-size:12px;color:var(--sub)}
+input[type=text],input[type=password],input[type=number],input[type=date],select,textarea{border:1px solid var(--line);border-radius:6px;padding:6px 9px;background:#fff;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+textarea{width:100%;resize:vertical}
+.btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:7px 13px;cursor:pointer;font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:#f6f7fa}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:500}
+.btn.primary:hover{background:#2840c0}
+.btn.small{padding:3px 8px;font-size:12px}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.ghost{border-color:transparent;background:none;color:var(--sub)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:860px){.grid2{grid-template-columns:1fr}}
+.status{font-size:12.5px;color:var(--sub);margin-left:8px}
+.status.err{color:#b91c1c}
+.spinner{display:inline-block;width:12px;height:12px;border:2px solid #c7cde0;border-top-color:var(--accent);border-radius:50%;animation:sp 0.8s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+.banner{background:#fff8e6;border:1px solid #f1d58a;color:#6b4e00;border-radius:var(--radius);padding:10px 14px;margin-bottom:16px;font-size:13px}
+.empty{color:var(--sub);font-size:13px;padding:14px;border:1px dashed var(--line);border-radius:6px;text-align:center}
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{background:#f3f5f9;color:var(--sub);font-weight:500;font-size:12px;text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+table.t td{padding:6px 8px;border-bottom:1px solid var(--line2);vertical-align:top}
+table.t td input[type=text],table.t td select{width:100%}
+.elem{display:flex;gap:8px;align-items:flex-start;margin-bottom:6px}
+.elem .id{flex:none;width:26px;height:26px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font-weight:700;text-align:center;line-height:26px;font-size:13px}
+.concept{border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-bottom:8px}
+.concept .head{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.role{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--line2);color:var(--sub)}
+.role.必須{background:#fde8e8;color:#b91c1c}.role.重要{background:var(--accent-soft);color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{background:#f1f3f7;border-radius:4px;padding:1px 7px;font-size:12.5px}
+.copyline{display:flex;gap:6px;align-items:center}
+.copyline input{flex:1}
+.pill{display:inline-block;font-size:12px;font-weight:500;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.pill.same{background:var(--same-bg);color:var(--same)}
+.pill.part{background:var(--part-bg);color:var(--part)}
+.pill.none{background:var(--none-bg);color:var(--none)}
+.pill.un{border:1px dashed #b8c0cc;color:#8a93a3}
+.drop{display:block;border:2px dashed #c3cad6;border-radius:var(--radius);padding:26px;text-align:center;color:var(--sub);background:#fafbfc;cursor:pointer;transition:.15s}
+.drop.hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+.drop strong{color:var(--ink)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.toolbar .sp{flex:1}
+.pcard{border:1px solid var(--line);border-left:4px solid #cfd5df;border-radius:6px;margin-bottom:8px;background:#fff}
+.pcard.same{border-left-color:var(--same)}.pcard.part{border-left-color:#d4a017}.pcard.none{border-left-color:#b6bfcc}
+.pcard .top{display:grid;grid-template-columns:150px 1fr auto;gap:12px;padding:10px 12px;cursor:pointer;align-items:center}
+.pcard .pub{font-weight:600;font-size:13px}
+.pcard .meta{font-size:12px;color:var(--sub)}
+.pcard .ttl{font-weight:500}
+.pcard .body{padding:0 12px 12px 12px;border-top:1px solid var(--line2);display:none}
+.pcard.open .body{display:block}
+.score{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);min-width:150px;justify-content:flex-end}
+.bar{width:70px;height:6px;background:var(--line2);border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+.kv{display:grid;grid-template-columns:90px 1fr;gap:4px 12px;font-size:13px;margin-top:10px}
+.kv dt{color:var(--sub);font-size:12px}
+.kv dd{margin:0}
+.marks{display:flex;gap:4px;flex-wrap:wrap}
+.mark{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 6px}
+.mark b{color:var(--accent)}
+.m○{background:#fdeee6;border-color:#f3c3a8}.m△{background:#fdf5dc;border-color:#ecd68e}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+@media (max-width:700px){.stats{grid-template-columns:repeat(2,1fr)}}
+.stat{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.stat .v{font-size:26px;font-weight:700;line-height:1.2}
+.stat .k{font-size:12px;color:var(--sub)}
+table.mx{border-collapse:collapse;font-size:12.5px;width:100%}
+table.mx th,table.mx td{border:1px solid var(--line);padding:5px 7px;text-align:center}
+table.mx th{background:#f3f5f9;font-weight:500}
+table.mx td.l{text-align:left}
+table.mx td.c○{background:#fbd9c7;font-weight:700;color:#9a3412}
+table.mx td.c△{background:#fbefc4;color:#854d0e}
+table.mx td.c×{color:#a0a8b6}
+table.mx tr.only td{background:#ecfdf3;color:var(--ok);font-weight:600}
+.prose{white-space:pre-wrap;font-size:13.5px}
+.report{border:1px solid var(--line);background:#fff;padding:32px 40px;font-family:"Noto Serif JP","Yu Mincho",serif;font-size:13px;max-width:780px}
+.report h1{text-align:center;font-size:18px;margin:0 0 20px}
+.report .r{text-align:right;margin:0}
+.report table{border-collapse:collapse;width:100%;font-size:12px;margin:6px 0}
+.report th,.report td{border:1px solid #999;padding:3px 6px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#141a26;color:#fff;padding:8px 16px;border-radius:6px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;z-index:9}
+.toast.show{opacity:1}
+.hint{font-size:12px;color:var(--sub)}
+details.tips summary{cursor:pointer;color:var(--sub);font-size:13px}
+details.tips ul{margin:6px 0 0;padding-left:20px;font-size:13px}
+.hidden{display:none!important}
+.modal-bg{position:fixed;inset:0;background:rgba(15,20,30,.45);display:flex;align-items:flex-start;justify-content:center;padding-top:70px;z-index:10}
+.modal{background:#fff;border-radius:10px;padding:20px 22px;width:min(680px,94vw);box-shadow:0 20px 50px rgba(0,0,0,.25)}
+.modal h2{margin:0 0 4px;font-size:16px}
+.opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:8px;cursor:pointer}
+.opt>div{flex:1}
+</style>
+</head>
+<body>
+<header>
+  <h1>特許 先行技術調査アシスタント</h1>
+  <div class="proj" id="projName"></div>
+  <span id="aiState">AI: 確認中…</span>
+  <button class="hbtn hidden" id="btnAISettings">AI設定</button>
+  <button class="hbtn" id="btnSaveProj">プロジェクト保存</button>
+  <label class="hbtn">プロジェクト読込<input type="file" id="fileProj" accept=".json" hidden></label>
+  <button class="hbtn" id="btnNew">新規</button>
+</header>
+<nav class="tabs" id="tabs">
+  <button data-tab="draft" class="active"><span class="n">1</span>本願の入力・分析</button>
+  <button data-tab="query"><span class="n">2</span>キーワード・検索式</button>
+  <button data-tab="docs"><span class="n">3</span>文献の取込・振り分け</button>
+  <button data-tab="summary"><span class="n">4</span>差異のまとめ</button>
+  <button data-tab="report"><span class="n">5</span>報告書</button>
+</nav>
+<main id="main"></main>
+<div class="toast" id="toast"></div>
+
+<script>
+/*PARSER*/
+</script>
+<script>
+/*APP*/
+</script>
+</body>
+</html>
