@@ -18,6 +18,7 @@ function blankState() {
     queries: { rows: [], formulas: [], tips: [], note: '' },
     patents: [],
     overall: null,
+    scope: null,
     ui: { tab: 'draft', filter: 'all', sort: 'score', q: '', open: {} },
   };
 }
@@ -238,6 +239,54 @@ ${rel.map(p => `${p.pubNo}｜${p.title}｜${effLabel(p)}｜対比:${Object.entri
 {"overview":"全体所見（3〜5文）","closest":[{"pubNo":"…","reason":"最も近い理由"}],"novelty":["本願にしかない特徴（新規性・進歩性の根拠になりうる点）"],"risks":["注意すべき点・追加で確認すべき文献や観点"],"suggestions":["請求項・明細書で強調／補強するとよい点"],"conclusion":"報告書に載せる結論文（である調、2〜4文）"}`;
 }
 
+function promptScope() {
+  const rel = S.patents.filter(p => ['ほぼ同じ', '部分的に関係あり'].includes(effLabel(p)))
+    .sort((a, b) => (b.ai?.score || 0) - (a.ai?.score || 0)).slice(0, 25);
+  const O = S.overall || {};
+  const draft = (S.project.draftText || '').slice(0, 15000);
+  return `${ROLE}
+本願について、特許請求の範囲として「狙いたい権利範囲」を、最も広い範囲から最も狭い範囲まで段階的に整理してください。先行技術調査の結果を踏まえ、各段階を選ぶ理由（先行文献との関係）も示してください。
+
+## 出力の形のイメージ（架空の別の発明の例）
+- レベル1：認証情報による解錠の制御 ／ 登録された認証情報に基づいて解錠を制御する。（最も広い）
+- レベル2：時間帯に応じた解錠の制御 ／ 時間帯ごとの解錠条件を保持するDBを用いて、解錠を制御する。
+- レベル2.5：訪問目的に応じた解錠の適否判定・制御 ／ 訪問目的に照らして解錠の適否を事前に判定し、その結果に基づいて解錠を制御する。
+- レベル3：「時間帯・訪問者・目的」に基づく解錠の適否判定・制御 ／ 時間帯・訪問者・目的の組み合わせごとに許容条件を保持するDBを用いて、解錠の適否を事前に判定し、解錠を制御する。
+- レベル4：特定用途に限定 ／ 宅配の受け取りや家事代行など特定の用途に限定する。（最も狭い）
+上位の段階に構成を1つずつ足して限定していく形にし、必要なら 2.5 のような中間段階を設ける。
+
+## 本願
+名称: ${S.project.title}
+要旨: ${S.analysis.summary}
+構成要件:
+${S.analysis.elements.map(e => e.id + ': ' + e.text).join('\n')}
+
+## 原稿（抜粋）
+<<<
+${draft || '（なし）'}
+>>>
+
+## 先行技術調査の結果（全${S.patents.length}件中、関係のある文献）
+${rel.map(p => `${p.pubNo}｜${p.title}｜${effLabel(p)}｜対比:${Object.entries(p.ai?.match || {}).map(([k, v]) => k + v).join(' ')}\n共通点: ${p.ai?.common || ''}\n差異: ${p.ai?.diff || ''}${p.note ? '\n担当者メモ: ' + p.note : ''}`).join('\n\n') || '（関係のある文献はまだ見つかっていない／未判定）'}
+${O.novelty ? '\n## 本願にしかない特徴（調査の所見）\n' + [].concat(O.novelty).join('\n') : ''}
+${S.scope?.note ? '\n## 利用者からの指示\n' + S.scope.note : ''}
+
+## ルール
+- levels は最も広いものから順に 4〜6 段階。label は「レベル1」「レベル2」「レベル2.5」…。
+- title は 25 字以内、desc は「〜する。」で終わる 1 文（70 字以内）。スライドにそのまま載せられる簡潔な表現にする。
+- elements: その段階が含む構成要件の記号（例 "A+B+C"）と追加の限定。
+- reason: なぜこの範囲なのか。どの先行文献が何を開示していて、この段階なら何で区別できるか（できないか）を 2〜3 文で具体的に。
+- priorArt: その段階の新規性・進歩性に影響しうる文献番号の配列（なければ空）。
+- risk: 先行技術に抵触するリスク（高/中/低）。chance: 権利化の見込み（高/中/低）。
+- value: 権利としての価値（広さ、他社が回避しやすいか、事業上の意味）を 1 文で。
+- claimDraft: その段階を請求項として書いた場合の 1 文の例（「〜を備える〇〇システム。」の形）。
+- target: 権利化の見込みと価値のバランスから「狙いたい」段階を 1〜2 個 true にする。
+- strategy: 出願の組み立て方（主請求項をどの段階にし、どの段階を従属請求項・実施例で押さえるか）を 2〜4 文で。
+
+## 出力（JSON のみ）
+{"levels":[{"label":"レベル1","title":"…","desc":"…","elements":"A+B","reason":"…","priorArt":["特開…"],"risk":"高","chance":"低","value":"…","claimDraft":"…","target":false}],"strategy":"…"}`;
+}
+
 // ================= local analysis (no AI) =================
 const STOP = new Set('前記 本発明 発明 実施 形態 場合 手段 情報 処理 装置 方法 システム 構成 機能 部分 本開示 以下 上記 一例 これら それぞれ 複数 所定 対象 結果 利用 提供 可能 記載 特徴 図面 説明 実施例 請求項 段落'.split(' '));
 function localTerms(text, n = 30) {
@@ -427,7 +476,7 @@ function render() {
   $('#projName').textContent = S.project.title ? '本願: ' + S.project.title : '';
   const m = $('#main');
   const banner = aiAvailable ? '' : NATIVE ? `<div class="banner">AI機能（分析・検索式提案・振り分け・差異まとめ）を使うには、右上の<b>「AI設定」</b>で Claude Code（claude コマンド）または Anthropic APIキーを設定してください。PDF/CSVの読み込み・手動の振り分け・報告書作成はこのままでも使えます。</div>` : `<div class="banner">AI機能（分析・検索式提案・振り分け・差異まとめ）は、このページを claude.ai 上で開いたときに使えます。PDF/CSVの読み込み、キーワード一致による簡易スコア、手動での振り分け、報告書作成はこのままでも使えます。</div>`;
-  m.innerHTML = banner + ({ draft: viewDraft, query: viewQuery, docs: viewDocs, summary: viewSummary, report: viewReport }[S.ui.tab])();
+  m.innerHTML = banner + ({ draft: viewDraft, query: viewQuery, docs: viewDocs, summary: viewSummary, scope: viewScope, report: viewReport }[S.ui.tab])();
   afterRender();
 }
 function afterRender() {
@@ -706,10 +755,140 @@ function viewSummary() {
       <h3>報告書用の結論</h3><textarea rows="3" data-bind="overall.conclusion">${esc(O.conclusion || '')}</textarea>
       <p class="hint">AIの判断は要約等にもとづく参考情報です。最終判断は公報全文を確認したうえで行ってください。</p>`
       : '<div class="empty">振り分け後に「AIで所見をまとめる」を押すと、差異・新規な点・補強ポイントを整理します。</div>'}
+    <div style="margin-top:14px"><button class="btn primary" data-goto="scope">次へ：狙いたい権利範囲 →</button></div>
   </div>`;
 }
 
-// ---------- 5. report ----------
+// ---------- 5. scope ----------
+const RISKC = { '高': 'risk-h', '中': 'risk-m', '低': 'risk-l' };
+function scopeFigHtml() {
+  const L = S.scope?.levels || [];
+  if (!L.length) return '';
+  return `<div class="sfig-title">狙いたい権利範囲</div>
+  ${L.map((l, i) => `<div class="sbox ${l.target ? 'target' : ''}">
+    <div class="sline1"><span>${esc(l.label || '')}${l.title ? '：' + esc(l.title) : ''}</span>${i === 0 ? '<em>最も広い権利範囲</em>' : i === L.length - 1 ? '<em>最も狭い権利範囲</em>' : ''}</div>
+    <div class="sline2">${esc(l.desc || '')}</div></div>`).join('')}`;
+}
+function viewScope() {
+  const sc = S.scope;
+  const L = sc?.levels || [];
+  const ready = S.analysis.elements.length;
+  const sel = (path, v, opts) => `<select data-bind="${path}">${opts.map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+  return `
+  <div class="panel">
+    <div class="toolbar"><h2 style="margin:0">狙いたい権利範囲</h2><span class="sp"></span>
+      <button class="btn primary" id="btnScope" ${aiAvailable && ready ? '' : 'disabled'}>${L.length ? 'AIで作り直す' : 'AIで権利範囲を提案'}</button>
+      <span class="status" id="stScope"></span></div>
+    <p class="desc">本願の構成要件と、③④の振り分け・対比の結果をもとに、最も広い範囲から最も狭い範囲まで段階的に整理し、各段階を選ぶ理由（どの先行文献と何で区別できるか）を示します。振り分けが済んでいるほど、理由が具体的になります。</p>
+    ${!ready ? '<div class="empty">先に「1 本願の入力・分析」で構成要件を作成してください。</div>' : ''}
+    <textarea rows="2" data-bind="scope.note" placeholder="AIへの追加指示（任意）例: 用途の限定は最後の段階にまとめる／『事前判定』を中間段階として入れたい">${esc(sc?.note || '')}</textarea>
+  </div>
+  ${L.length ? `
+  <div class="panel">
+    <div class="toolbar"><h2 style="margin:0">図（スライド用）</h2><span class="sp"></span>
+      <button class="btn" id="btnScopePng">画像で保存（図のみ）</button>
+      <button class="btn" id="btnScopePngR">画像で保存（理由つき）</button>
+      <button class="btn" id="btnScopeCopy">テキストをコピー</button></div>
+    <p class="desc">水色＝狙いたい段階。下の「段階ごとの内容と理由」を編集すると図に反映されます。</p>
+    <div class="sfig" id="scopeFig">${scopeFigHtml()}</div>
+  </div>
+  <div class="panel">
+    <h2>出願の組み立て方</h2>
+    <textarea rows="3" data-bind="scope.strategy">${esc(sc.strategy || '')}</textarea>
+  </div>
+  <div class="panel">
+    <div class="toolbar"><h2 style="margin:0">段階ごとの内容と理由</h2><span class="sp"></span><button class="btn small" data-act="scopeAdd">＋ 段階を追加</button></div>
+    ${L.map((l, i) => `<div class="slevel ${l.target ? 'target' : ''}">
+      <div class="row" style="align-items:center">
+        <input type="text" data-bind="scope.levels.${i}.label" value="${esc(l.label || '')}" style="width:110px;font-weight:700">
+        <input type="text" data-bind="scope.levels.${i}.title" value="${esc(l.title || '')}" style="flex:1;min-width:220px" placeholder="権利範囲の名前">
+        <label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-scopetarget="${i}" ${l.target ? 'checked' : ''}>狙う</label>
+        <button class="btn small ghost" data-act="scopeUp" data-i="${i}" title="上へ">↑</button>
+        <button class="btn small ghost" data-act="scopeDown" data-i="${i}" title="下へ">↓</button>
+        <button class="btn small ghost" data-act="scopeDel" data-i="${i}" title="削除">✕</button>
+      </div>
+      <input type="text" data-bind="scope.levels.${i}.desc" value="${esc(l.desc || '')}" style="width:100%;margin-top:6px" placeholder="〜する。（図に載る1文）">
+      <dl class="kv">
+        <dt>理由</dt><dd><textarea rows="3" data-bind="scope.levels.${i}.reason">${esc(l.reason || '')}</textarea></dd>
+        <dt>関連文献</dt><dd><input type="text" data-scopeart="${i}" value="${esc((l.priorArt || []).join(', '))}" style="width:100%" placeholder="特開2020-123456, …"></dd>
+        <dt>評価</dt><dd class="row" style="gap:16px;align-items:center">
+          <span class="hint">抵触リスク</span>${sel(`scope.levels.${i}.risk`, l.risk || '中', ['高', '中', '低'])}
+          <span class="hint">権利化の見込み</span>${sel(`scope.levels.${i}.chance`, l.chance || '中', ['高', '中', '低'])}
+          <span class="hint">構成</span><input type="text" data-bind="scope.levels.${i}.elements" value="${esc(l.elements || '')}" style="width:160px"></dd>
+        <dt>価値</dt><dd><input type="text" data-bind="scope.levels.${i}.value" value="${esc(l.value || '')}" style="width:100%"></dd>
+        <dt>請求項の例</dt><dd><textarea rows="2" data-bind="scope.levels.${i}.claimDraft">${esc(l.claimDraft || '')}</textarea></dd>
+      </dl></div>`).join('')}
+    <p class="hint">AIの提案は要約等にもとづく参考情報です。請求項の最終的な書き方は、弁理士・知財担当と相談のうえ決めてください。</p>
+  </div>` : ''}`;
+}
+function scopeText() {
+  const L = S.scope?.levels || [];
+  return `狙いたい権利範囲\n\n` + L.map((l, i) => `${l.target ? '★' : '・'}${l.label}：${l.title}${i === 0 ? '（最も広い権利範囲）' : i === L.length - 1 ? '（最も狭い権利範囲）' : ''}\n  ${l.desc}\n  理由：${l.reason || ''}\n  関連文献：${(l.priorArt || []).join('、') || 'なし'}／抵触リスク：${l.risk || ''}／権利化の見込み：${l.chance || ''}`).join('\n\n')
+    + (S.scope?.strategy ? `\n\n出願の組み立て方：${S.scope.strategy}` : '');
+}
+// draw the figure on a canvas (slide-like, 16:9 width)
+function wrapText(ctx, text, maxW) {
+  const lines = []; let cur = '';
+  for (const ch of String(text || '')) {
+    if (ch === '\n') { lines.push(cur); cur = ''; continue; }
+    if (ctx.measureText(cur + ch).width > maxW && cur) { lines.push(cur); cur = ch; } else cur += ch;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+async function scopePng(withReasons) {
+  const L = S.scope?.levels || [];
+  const W = 1600, PAD = 64, BW = W - PAD * 2, IN = 26;
+  const F = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Yu Gothic",sans-serif';
+  const c = document.createElement('canvas'); const ctx = c.getContext('2d');
+  const T = 34, D = 22, R = 19;
+  // measure
+  const layout = L.map((l, i) => {
+    ctx.font = `500 ${D}px ${F}`; const dl = wrapText(ctx, l.desc, BW - IN * 2);
+    let rl = [];
+    if (withReasons) {
+      ctx.font = `400 ${R}px ${F}`;
+      rl = wrapText(ctx, '理由：' + (l.reason || ''), BW - IN * 2)
+        .concat(wrapText(ctx, `関連文献：${(l.priorArt || []).join('、') || 'なし'}　抵触リスク：${l.risk || '-'}　権利化の見込み：${l.chance || '-'}`, BW - IN * 2));
+    }
+    const h = 22 + T + 8 + dl.length * (D + 8) + (rl.length ? 10 + rl.length * (R + 8) : 0) + 16;
+    return { dl, rl, h };
+  });
+  const GAP = 26, TOP = 130;
+  const H = Math.max(900, TOP + layout.reduce((s, x) => s + x.h + GAP, 0) + 40);
+  c.width = W; c.height = H;
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#1769c2'; ctx.font = `700 52px ${F}`; ctx.textBaseline = 'top';
+  ctx.fillText('狙いたい権利範囲', PAD, 44);
+  ctx.fillStyle = '#1769c2'; ctx.fillRect(PAD, 112, BW, 3);
+  let y = TOP + 10;
+  L.forEach((l, i) => {
+    const { dl, rl, h } = layout[i];
+    const r = 14;
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(PAD, y, BW, h, r) : ctx.rect(PAD, y, BW, h);
+    ctx.fillStyle = l.target ? '#cfe6fb' : '#ffffff'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#2a7bd1'; ctx.stroke();
+    let yy = y + 20;
+    ctx.fillStyle = '#111'; ctx.font = `500 ${T}px ${F}`;
+    ctx.fillText(`${l.label || ''}${l.title ? '：' + l.title : ''}`, PAD + IN, yy);
+    if (i === 0 || i === L.length - 1) {
+      ctx.font = `400 20px ${F}`; ctx.fillStyle = '#777';
+      const tag = i === 0 ? '最も広い権利範囲' : '最も狭い権利範囲';
+      ctx.fillText(tag, PAD + BW - IN - ctx.measureText(tag).width, yy + 10);
+    }
+    yy += T + 8;
+    ctx.fillStyle = '#111'; ctx.font = `500 ${D}px ${F}`;
+    dl.forEach(t => { ctx.fillText(t, PAD + IN, yy); yy += D + 8; });
+    if (rl.length) {
+      yy += 10; ctx.fillStyle = '#4a5565'; ctx.font = `400 ${R}px ${F}`;
+      rl.forEach(t => { ctx.fillText(t, PAD + IN, yy); yy += R + 8; });
+    }
+    y += h + GAP;
+  });
+  return await new Promise(res => c.toBlob(res, 'image/png'));
+}
+
+// ---------- 6. report ----------
 function reportData() {
   const P = S.project;
   const rows = S.queries.rows;
@@ -718,7 +897,7 @@ function reportData() {
   const n = l => S.patents.filter(p => effLabel(p) === l).length;
   const defaultConclusion = !S.patents.length ? '' : n('ほぼ同じ') ? `上記の検索式でヒットした特許を調査した結果、本発明と類似する発明が${n('ほぼ同じ')}件見つかった。差異点を確認のうえ、請求項の補正等を検討する必要がある。`
     : `上記の検索式でヒットした特許${S.patents.length}件を調査した結果、本発明とほぼ同一の発明はなかった。部分的に関係する文献は${n('部分的に関係あり')}件であり、本願の特徴との差異は下表のとおりである。`;
-  return { P, rows, rel, formulas, conclusion: S.project.conclusion || (S.overall && S.overall.conclusion) || defaultConclusion, n };
+  return { P, rows, rel, formulas, scope: S.scope?.levels || [], conclusion: S.project.conclusion || (S.overall && S.overall.conclusion) || defaultConclusion, n };
 }
 function fmtDate(d) { if (!d) return ''; const [y, m, dd] = d.split('-'); return `${y}年${+m}月${+dd}日`; }
 function viewReport() {
@@ -759,7 +938,11 @@ function reportHtml() {
   <p><b>4. 調査結果</b><br>${esc(concl)}</p>
   <p>確認文献数：${S.patents.length}件（ほぼ同じ ${R.n('ほぼ同じ')}件／部分的に関係あり ${R.n('部分的に関係あり')}件／関係なし ${R.n('関係なし')}件）</p>
   ${R.rel.length ? `<table><tr><th>文献番号</th><th>名称</th><th>判定</th><th>本願との差異</th></tr>
-  ${R.rel.map(p => `<tr><td>${esc(p.pubNo)}</td><td>${esc(p.title)}</td><td>${esc(effLabel(p))}</td><td>${esc(p.ai?.diff || p.note || '')}</td></tr>`).join('')}</table>` : ''}`;
+  ${R.rel.map(p => `<tr><td>${esc(p.pubNo)}</td><td>${esc(p.title)}</td><td>${esc(effLabel(p))}</td><td>${esc(p.ai?.diff || p.note || '')}</td></tr>`).join('')}</table>` : ''}
+  ${R.scope.length ? `<p><b>5. 狙いたい権利範囲</b>（★＝狙いたい範囲）</p>
+  <table><tr><th>段階</th><th>権利範囲</th><th>理由</th><th>関連文献</th><th>抵触リスク／見込み</th></tr>
+  ${R.scope.map(l => `<tr><td>${l.target ? '★' : ''}${esc(l.label)}</td><td><b>${esc(l.title)}</b><br>${esc(l.desc)}</td><td>${esc(l.reason || '')}</td><td>${esc((l.priorArt || []).join('、'))}</td><td>${esc(l.risk || '')}／${esc(l.chance || '')}</td></tr>`).join('')}</table>
+  ${S.scope.strategy ? `<p>出願の組み立て方：${esc(S.scope.strategy)}</p>` : ''}` : ''}`;
 }
 // --- docx builder (minimal OOXML) ---
 function x(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -787,6 +970,13 @@ async function buildDocx() {
   body += wP('4. 調査結果', { b: true }) + wP(concl, { ind: 420, after: 120 });
   body += wP(`確認文献数：${S.patents.length}件（ほぼ同じ ${R.n('ほぼ同じ')}件／部分的に関係あり ${R.n('部分的に関係あり')}件／関係なし ${R.n('関係なし')}件）`, { ind: 420, after: 120 });
   if (R.rel.length) body += wTable(['文献番号', '名称', '判定', '本願との差異'], R.rel.map(p => [p.pubNo, p.title, effLabel(p), p.ai?.diff || p.note || '']), [1600, 2600, 1300, 3400]);
+  if (R.scope.length) {
+    body += wP('5. 狙いたい権利範囲（★＝狙いたい範囲）', { b: true });
+    body += wTable(['段階', '権利範囲', '理由', '関連文献', 'リスク／見込み'],
+      R.scope.map(l => [(l.target ? '★' : '') + (l.label || ''), `${l.title || ''}\n${l.desc || ''}`, l.reason || '', (l.priorArt || []).join('、'), `${l.risk || ''}／${l.chance || ''}`]),
+      [1000, 2700, 3200, 1300, 900]);
+    if (S.scope.strategy) body += wP('出願の組み立て方：' + S.scope.strategy, { ind: 420, after: 120 });
+  }
   const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1701" w:right="1304" w:bottom="1701" w:left="1304" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const z = new JSZip();
   z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
@@ -803,7 +993,7 @@ function csvOut() {
 }
 function mdOut() {
   const R = reportData(), P = R.P, concl = $('#repConclusion')?.value ?? R.conclusion;
-  return `# 特許検索結果\n\n${fmtDate(P.reportDate)}　${P.org}　${P.author}\n\n## 1. 出願特許名\n「${P.title}」\n\n## 2. 検索日\n${fmtDate(P.searchDate)}\n\n## 3. 検索式\n検索論理式：${R.formulas}\n\n| 式 | 検索項目 | キーワード | 検索方式 | 近傍距離 | ヒット件数 |\n|---|---|---|---|---|---|\n${R.rows.map(r => `| ${r.no} | ${r.item} | ${r.keywords} | ${r.method} | ${r.near || ''} | ${r.hits || ''} |`).join('\n')}\n\n## 4. 調査結果\n${concl}\n\n${R.rel.length ? `| 文献番号 | 名称 | 判定 | 本願との差異 |\n|---|---|---|---|\n${R.rel.map(p => `| ${p.pubNo} | ${p.title} | ${effLabel(p)} | ${(p.ai?.diff || p.note || '').replace(/\|/g, '/')} |`).join('\n')}` : ''}\n`;
+  return `# 特許検索結果\n\n${fmtDate(P.reportDate)}　${P.org}　${P.author}\n\n## 1. 出願特許名\n「${P.title}」\n\n## 2. 検索日\n${fmtDate(P.searchDate)}\n\n## 3. 検索式\n検索論理式：${R.formulas}\n\n| 式 | 検索項目 | キーワード | 検索方式 | 近傍距離 | ヒット件数 |\n|---|---|---|---|---|---|\n${R.rows.map(r => `| ${r.no} | ${r.item} | ${r.keywords} | ${r.method} | ${r.near || ''} | ${r.hits || ''} |`).join('\n')}\n\n## 4. 調査結果\n${concl}\n\n${R.scope.length ? `## 5. 狙いたい権利範囲\n\n${scopeText().replace(/^狙いたい権利範囲\n\n/, '')}\n\n` : ''}${R.rel.length ? `| 文献番号 | 名称 | 判定 | 本願との差異 |\n|---|---|---|---|\n${R.rel.map(p => `| ${p.pubNo} | ${p.title} | ${effLabel(p)} | ${(p.ai?.diff || p.note || '').replace(/\|/g, '/')} |`).join('\n')}` : ''}\n`;
 }
 
 // ================= events =================
@@ -811,15 +1001,20 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.bind) {
     if (t.dataset.bind.startsWith('overall.') && !S.overall) S.overall = {};
+    if (t.dataset.bind.startsWith('scope.') && !S.scope) S.scope = { levels: [], strategy: '', note: '' };
     setPath(t.dataset.bind, t.value);
     if (t.dataset.bind === 'project.title') $('#projName').textContent = t.value ? '本願: ' + t.value : '';
   }
   if (t.dataset.terms !== undefined) { S.analysis.concepts[+t.dataset.terms].terms = t.value.split(/[,、，]\s*/).map(s => s.trim()).filter(Boolean); save(); }
+  if (t.dataset.bind && t.dataset.bind.startsWith('scope.')) { const f = $('#scopeFig'); if (f) f.innerHTML = scopeFigHtml(); }
+  if (t.dataset.scopeart !== undefined) { S.scope.levels[+t.dataset.scopeart].priorArt = t.value.split(/[,、，]\s*/).map(v => v.trim()).filter(Boolean); save(); }
   if (t.dataset.pnote) { const p = S.patents.find(x => x.id === t.dataset.pnote); if (p) { p.note = t.value; save(); } }
   if (t.id === 'fQ') { S.ui.q = t.value; save(); clearTimeout(t._t); t._t = setTimeout(() => { const pos = t.selectionStart; render(); const n = $('#fQ'); n.focus(); n.setSelectionRange(pos, pos); }, 350); }
 });
 document.addEventListener('change', async e => {
   const t = e.target;
+  if (t.dataset.scopetarget !== undefined) { S.scope.levels[+t.dataset.scopetarget].target = t.checked; save(); render(); return; }
+  if (t.dataset.bind && t.dataset.bind.startsWith('scope.')) { const f = $('#scopeFig'); if (f) f.innerHTML = scopeFigHtml(); }
   if (t.id === 'fFilter') { S.ui.filter = t.value; save(); render(); }
   if (t.id === 'fSort') { S.ui.sort = t.value; save(); render(); }
   if (t.id === 'fileDocs') { await importFiles([...t.files]); }
@@ -865,6 +1060,10 @@ document.addEventListener('click', async e => {
       addRecords([r], '手入力');
     }
     if (act === 'clearDocs') { if (!t.dataset.confirm) { t.dataset.confirm = 1; t.textContent = 'もう一度押すと全件削除'; return; } S.patents = []; }
+    if (act === 'scopeAdd') { if (!S.scope) S.scope = { levels: [], strategy: '', note: '' }; S.scope.levels.push({ label: 'レベル' + (S.scope.levels.length + 1), title: '', desc: '', reason: '', priorArt: [], risk: '中', chance: '中', target: false }); }
+    if (act === 'scopeDel') S.scope.levels.splice(i, 1);
+    if (act === 'scopeUp' && i > 0) { const L = S.scope.levels; [L[i - 1], L[i]] = [L[i], L[i - 1]]; }
+    if (act === 'scopeDown' && i < S.scope.levels.length - 1) { const L = S.scope.levels; [L[i + 1], L[i]] = [L[i], L[i + 1]]; }
     if (act === 'refreshReport') { $('#repPreview').innerHTML = reportHtml(); return; }
     save(); render(); return;
   }
@@ -914,6 +1113,27 @@ document.addEventListener('click', async e => {
       catch (err) { st.textContent = errMsg(err); st.classList.add('err'); t.disabled = false; }
       break;
     }
+    case 'btnScope': {
+      const st = $('#stScope'); t.disabled = true;
+      try {
+        const r = await askJSON(promptScope(), st, 'complex');
+        const levels = (Array.isArray(r) ? r : r.levels || []).map(l => ({
+          label: String(l.label || ''), title: String(l.title || ''), desc: String(l.desc || ''), elements: String(l.elements || ''),
+          reason: String(l.reason || ''), priorArt: [].concat(l.priorArt || []).map(String), risk: ['高', '中', '低'].includes(l.risk) ? l.risk : '中',
+          chance: ['高', '中', '低'].includes(l.chance) ? l.chance : '中', value: String(l.value || ''), claimDraft: String(l.claimDraft || ''), target: !!l.target,
+        }));
+        if (!levels.length) throw { code: 'invalid_json' };
+        S.scope = { levels, strategy: String(r.strategy || ''), note: S.scope?.note || '' };
+        save(); render();
+      } catch (err) { st.textContent = errMsg(err); st.classList.add('err'); t.disabled = false; }
+      break;
+    }
+    case 'btnScopePng': case 'btnScopePngR': {
+      try { const blob = await scopePng(t.id === 'btnScopePngR'); await offerFile(t.id === 'btnScopePngR' ? '狙いたい権利範囲_理由つき.png' : '狙いたい権利範囲.png', blob, null); }
+      catch (err) { toast('画像を作れませんでした: ' + (err.message || err)); }
+      break;
+    }
+    case 'btnScopeCopy': copy(scopeText()); break;
     case 'btnDocx': {
       try { const blob = await buildDocx(); await offerFile(`特許検索結果_${S.project.title || '本願'}.docx`.slice(0, 120), blob, null); }
       catch (err) { toast('作成できませんでした: ' + err.message); }

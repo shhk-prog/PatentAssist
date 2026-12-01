@@ -9,7 +9,8 @@
 | ② キーワード・検索式 | PLINES「高度な書誌・全文検索」の行にそのまま入れられる **検索式**（検索項目／キーワード／検索方式／近傍距離）と **論理式案** を提案。ヒット件数を入れると件数に合わせて調整 |
 | ③ 文献の取込・振り分け | ダウンロードした **一覧印刷PDF・公報PDF・CSV** を読み込み、1件ずつに分割。AI が **ほぼ同じ／部分的に関係あり／関係なし** に振り分け、共通点・差異を記録（手動で変更可） |
 | ④ 差異のまとめ | 構成要件ごとの **対比表（○△×）**。どの文献にも ○ がない要件を強調表示。AI による総合所見（最も近い文献・本願だけの特徴・補強ポイント） |
-| ⑤ 報告書 | 社内様式「特許検索結果」の形で **Word(.docx)** 出力。判定一覧の CSV、Markdown も出力可 |
+| ⑤ 権利範囲 | **狙いたい権利範囲** を最も広い段階から最も狭い段階まで（レベル1, 2, 2.5, 3…）整理し、各段階を選ぶ **理由**（どの先行文献と何で区別できるか）、抵触リスク、権利化の見込み、請求項の例を提示。スライド用の **画像（PNG）** で保存可 |
+| ⑥ 報告書 | 社内様式「特許検索結果」の形で **Word(.docx)** 出力（権利範囲の表も含む）。判定一覧の CSV、Markdown も出力可 |
 
 ![振り分け画面](docs/screenshot-docs.png)
 
@@ -74,8 +75,8 @@ xcode-select --install
 
 ```bash
 cd ~/Documents            # 置きたい場所（どこでも可）
-git clone https://github.com/shhk-prog/PatentAssist.git
-cd PatentAssist
+git clone https://github.com/<あなたのユーザー名>/patent-assist.git
+cd patent-assist
 ```
 
 > ZIP でダウンロードした場合は展開したフォルダに `cd` してください。
@@ -167,9 +168,17 @@ Claude の有料プラン（Pro / Max など）のアカウントで動きます
 - **緑の行＝どの文献にも明確に開示されていない要件**（新規性・進歩性を主張しやすい点の候補）
 - **「AIで所見をまとめる」** で、最も近い文献、本願だけの特徴、注意点、請求項で強調すべき点を整理
 
-### ⑤ 報告書
+### ⑤ 権利範囲
+1. **「AIで権利範囲を提案」**（④の振り分け・所見が済んでいるほど、理由が具体的になります）
+   - 必要なら「AIへの追加指示」に、段階の分け方の希望を書いてから実行します（例：用途の限定は最後の段階にまとめる）
+2. 図（スライド用）に、広い順の段階が表示されます。**水色＝狙いたい段階**
+3. 「段階ごとの内容と理由」で、名前・1文の説明・理由・関連文献・抵触リスク・権利化の見込み・請求項の例を編集できます（↑↓で並べ替え、「狙う」で水色に）
+4. **「画像で保存（図のみ）」** はスライドにそのまま貼れる図、**「画像で保存（理由つき）」** は各段階の理由も入った図です。「テキストをコピー」でメモ用の文章も出せます
+5. 「出願の組み立て方」に、主請求項・従属請求項をどの段階にするかの案が入ります
+
+### ⑥ 報告書
 - 報告日・検索日・所属・氏名を入力し、結論文を確認
-- **「Word(.docx)で保存」**：1. 出願特許名 / 2. 検索日 / 3. 検索式（表） / 4. 調査結果（関連文献の表付き）
+- **「Word(.docx)で保存」**：1. 出願特許名 / 2. 検索日 / 3. 検索式（表） / 4. 調査結果（関連文献の表付き） / 5. 狙いたい権利範囲（⑤を作成した場合）
 - 「判定一覧をCSVで保存」「Markdownをコピー」も可
 
 ### 案件ごとの保存
@@ -238,7 +247,7 @@ patent-assist/
 - JS → Swift は `window.webkit.messageHandlers.native.postMessage({type, ...})` で呼び出します（`save` / `getSettings` / `setSettings` / `ask` / `cancel` / `saveFile` / `copy`）。
 - `ask` は設定に応じて `claude -p --output-format text --model <haiku|sonnet|opus>`（標準入力でプロンプトを渡す）または `POST https://api.anthropic.com/v1/messages` を実行します。
 - PLINES の一覧印刷 PDF は文字が Shift_JIS 系のフォント（90ms-RKSJ-H、Unicode 対応表なし）で埋め込まれており、一般的な PDF ライブラリでは文字化けします。そのため `parser.js` で PDF の中身を直接読み、座標から 1 件ずつの枠に分割しています。それ以外の PDF は pdf.js で読みます。
-- AI へのプロンプトは `app.js` の `promptAnalyze` / `promptRefine` / `promptJudge` / `promptOverall` にあります。判定基準や出力形式を変えたいときはここを編集します。
+- AI へのプロンプトは `app.js` の `promptAnalyze` / `promptRefine` / `promptJudge` / `promptOverall` / `promptScope` にあります。判定基準や出力形式を変えたいときはここを編集します。
 
 **画面だけ手早く確認する**
 
@@ -261,12 +270,12 @@ patent-assist/
 **GitHub CLI（gh）を使う場合**
 
 ```bash
-cd PatentAssist
+cd patent-assist
 git init
 git add .
 git commit -m "Initial commit: 特許調査アシスタント"
 gh auth login                                   # 初回のみ
-gh repo create shhk-prog/PatentAssist --private --source=. --push
+gh repo create patent-assist --private --source=. --push
 ```
 
 **ブラウザで作る場合**
@@ -274,12 +283,12 @@ gh repo create shhk-prog/PatentAssist --private --source=. --push
 1. https://github.com/new で `patent-assist` を **Private** で作成（README などは追加しない）
 2. ターミナルで:
    ```bash
-   cd PatentAssist
+   cd patent-assist
    git init
    git add .
    git commit -m "Initial commit: 特許調査アシスタント"
    git branch -M main
-   git remote add origin https://github.com/shhk-prog/PatentAssist.git
+   git remote add origin https://github.com/<あなたのユーザー名>/patent-assist.git
    git push -u origin main
    ```
 
@@ -296,8 +305,8 @@ git push
 ### 別の Mac で使う
 
 ```bash
-git clone https://github.com/shhk-prog/PatentAssist.git
-cd PatentAssist
+git clone https://github.com/<あなたのユーザー名>/patent-assist.git
+cd patent-assist
 ./build.sh install
 ```
 
