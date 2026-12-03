@@ -10,10 +10,12 @@ web/vendor/
 *.swp
 
 # ⚠ 未公開の特許原稿・ダウンロードした公報・調査データを誤って公開しないため
-#   PDF / Word / CSV / プロジェクト保存ファイルは Git に入れない
+#   PDF / Word / PowerPoint / CSV / プロジェクト保存ファイルは Git に入れない
 *.pdf
 *.docx
 *.doc
+*.pptx
+*.ppt
 *.csv
 *.tsv
 特許調査_*.json

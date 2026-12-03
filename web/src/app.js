@@ -428,6 +428,40 @@ async function readDocx(file) {
   const dec = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
   return xml.split(/<\/w:p>/).map(p => dec([...p.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>/g)].map(m => m[1] ?? '\t').join(''))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
+const xmlDec = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&amp;/g, '&');
+async function readPptx(file) {
+  if (!window.JSZip) await loadLib('vendor/jszip.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const num = n => +(n.match(/(\d+)\.xml$/) || [0, 0])[1];
+  const paras = xml => xml.split(/<\/a:p>/).map(p => xmlDec([...p.matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<a:br\/>|<a:tab\/>/g)].map(m => m[1] ?? (m[0].includes('br') ? '\n' : '\t')).join('')).trim()).filter(Boolean);
+  const slides = Object.keys(zip.files).filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b));
+  if (!slides.length) throw new Error('スライドが見つかりません');
+  const out = [];
+  for (const n of slides) {
+    const body = paras(await zip.file(n).async('string'));
+    const notesF = zip.file(`ppt/notesSlides/notesSlide${num(n)}.xml`);
+    const notes = notesF ? paras(await notesF.async('string')).filter(t => !/^\d+$/.test(t)) : [];
+    out.push(`【スライド${num(n)}】\n` + body.join('\n') + (notes.length ? '\n（ノート）' + notes.join('\n') : ''));
+  }
+  return out.join('\n\n').trim();
+}
+async function readPdfText(file) {
+  const buf = await file.arrayBuffer();
+  let pages = [];
+  try { pages = (await PdfSJ.parse(buf.slice(0))).pages; } catch (e) { pages = []; }
+  if (!pages.length || looksGarbled(pages.flatMap(p => p.items))) {
+    try { pages = await pdfjsText(buf); } catch (e) { console.warn(e); }
+  }
+  const t = pages.map(pg => PdfSJ.toLines(pg.items).map(l => l.text).join('\n')).join('\n\n').trim();
+  if (t.length < 10) throw new Error('PDFから文字を取り出せませんでした（画像のみのPDFの可能性）');
+  return t;
+}
+async function readAnyText(f) {
+  if (/\.docx$/i.test(f.name)) return readDocx(f);
+  if (/\.pptx$/i.test(f.name)) return readPptx(f);
+  if (/\.pdf$/i.test(f.name)) return readPdfText(f);
+  return readTextFile(f);
+}
 function addRecords(recs, source) {
   let added = 0, updated = 0;
   for (const r of recs) {
@@ -490,10 +524,10 @@ function viewDraft() {
   return `
   <div class="panel">
     <h2>本願（自分が書いている特許）</h2>
-    <p class="desc">原稿（明細書・請求項・アイデアメモなど）を貼り付けるか、Word / テキストファイルを読み込んでください。AIが構成要件・検索概念・分類候補を抽出します。</p>
+    <p class="desc">原稿（明細書・請求項・アイデアメモなど）を貼り付けるか、Word / PowerPoint / PDF / テキストファイルを読み込んでください。AIが構成要件・検索概念・分類候補を抽出します。</p>
     <div class="row" style="margin-bottom:10px">
       <div class="field" style="flex:1;min-width:280px"><label>発明の名称</label><input type="text" data-bind="project.title" value="${esc(S.project.title)}" placeholder="例: 自己内省プロセスを対象とした新しいセキュリティリスク評価システム"></div>
-      <label class="btn">ファイルから読込（.docx / .txt / .md）<input type="file" id="fileDraft" accept=".docx,.txt,.md" hidden></label>
+      <label class="btn">ファイルから読込（.docx / .pptx / .pdf / .txt / .md）<input type="file" id="fileDraft" accept=".docx,.pptx,.pdf,.txt,.md" hidden></label>
     </div>
     <textarea rows="12" data-bind="project.draftText" placeholder="ここに原稿を貼り付け">${esc(S.project.draftText)}</textarea>
     <div class="row" style="margin-top:10px;align-items:center">
@@ -570,7 +604,7 @@ function viewQuery() {
     <div class="row" style="margin-top:8px;align-items:center"><button class="btn primary" id="btnRefine" ${aiAvailable ? '' : 'disabled'}>件数を踏まえて調整</button><span class="status" id="stRefine"></span></div>
     ${Q.tips && Q.tips.length ? `<h3>AIからのメモ</h3><ul style="margin:0;padding-left:20px">${Q.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
   </div>` : ''}
-  ${NATIVE ? viewDBPanel() : ''}
+  ${NATIVE && nativeSettings?.dbSupported ? viewDBPanel() : ''}
   <div class="panel">
     <details class="tips"><summary>検索のコツ（一般的な進め方）</summary><ul>
       <li>概念ごとに同義語を OR でまとめた式を作り、式同士を AND（*）で掛け合わせるのが基本です。</li>
@@ -722,8 +756,8 @@ function viewDocs() {
   <div class="panel">
     <h2>ダウンロードした文献の取込</h2>
     <p class="desc">PLINES の一覧印刷PDF（1ページに複数件のレイアウトにも対応）、公報PDF、CSV保存ファイル、テキストを読み込めます。複数ファイルをまとめてドロップできます。同じ公報番号は統合されます。</p>
-    <label class="drop" id="drop"><input type="file" id="fileDocs" multiple accept=".pdf,.csv,.tsv,.txt" hidden>
-      <strong>ここにファイルをドロップ</strong> またはクリックして選択<br><span class="hint">PDF / CSV / TXT</span></label>
+    <label class="drop" id="drop"><input type="file" id="fileDocs" multiple accept=".pdf,.csv,.tsv,.txt,.docx,.pptx" hidden>
+      <strong>ここにファイルをドロップ</strong> またはクリックして選択<br><span class="hint">PDF / CSV / TXT / Word / PowerPoint</span></label>
     <div class="row" style="margin-top:8px;align-items:center"><span class="status" id="stImport"></span>
       <span style="flex:1"></span><button class="btn small" data-act="pasteDoc">テキストで1件追加</button>
       ${S.patents.length ? '<button class="btn small ghost" data-act="clearDocs">全件削除</button>' : ''}</div>
@@ -796,7 +830,7 @@ async function importFiles(files) {
       let recs = [];
       if (/\.pdf$/i.test(f.name)) recs = await importPdf(f);
       else if (/\.(csv|tsv)$/i.test(f.name)) recs = await importCSV(f);
-      else { const t = await readTextFile(f); recs = [recFromWholeText(t, f.name)]; }
+      else { const t = await readAnyText(f); recs = [recFromWholeText(t, f.name)]; }
       if (!recs.length) errs.push(f.name + '（文献を検出できず）');
       const r = addRecords(recs, f.name); tot.added += r.added; tot.updated += r.updated;
     } catch (e) { console.error(e); errs.push(f.name + '（' + (e.message || e) + '）'); }
@@ -1144,7 +1178,7 @@ document.addEventListener('change', async e => {
     const f = t.files[0]; const st = $('#stAnalyze');
     try {
       st.innerHTML = '<span class="spinner"></span> 読み込み中…';
-      S.project.draftText = /\.docx$/i.test(f.name) ? await readDocx(f) : await readTextFile(f);
+      S.project.draftText = await readAnyText(f);
       S.project.draftName = f.name;
       if (!S.project.title) { const m = S.project.draftText.match(/【発明の名称】\s*([^\n]+)/); if (m) S.project.title = m[1].trim(); }
       save(); render();

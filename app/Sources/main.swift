@@ -147,7 +147,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         let hasKey = (Settings.apiKey ?? "").isEmpty == false
         let mode = Settings.mode
         return ["mode": mode, "cliPath": cli, "cliOverride": Settings.cliOverride, "hasKey": hasKey,
-                "dbURL": Settings.dbURL, "dbName": Settings.dbName,
+                "dbURL": Settings.dbURL, "dbName": Settings.dbName, "dbSupported": true,
                 "ready": mode == "api" ? hasKey : !cli.isEmpty,
                 "models": ["quick": Settings.model("quick"), "default": Settings.model("default"), "complex": Settings.model("complex")]]
     }
