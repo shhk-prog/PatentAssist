@@ -637,7 +637,7 @@ function viewDBPanel() {
         <div class="field"><label>表示名</label><input type="text" id="dbName" value="${esc(st.dbName || '')}" placeholder="例: プリンセス"></div>
         <button class="btn" data-act="dbSaveSettings">保存</button>
       </div>
-      <p class="hint">URL はこの Mac にだけ保存され、プロジェクト保存ファイルや Git には入りません。</p>
+      <p class="hint">URL はローカルにだけ保存され、プロジェクト保存ファイルや Git には入りません。</p>
     </div>
     <div class="row" style="align-items:center">
       <button class="btn" data-act="dbOpen" ${st.dbURL ? '' : 'disabled'}>① 開く・ログイン</button>
@@ -1189,7 +1189,7 @@ function viewEval() {
       <button class="btn" data-act="guideOpen">判断基準を見る</button>
       <button class="btn primary" id="btnEval" ${aiAvailable && ready && c ? '' : 'disabled'}>${calc ? 'AIで評価し直す' : 'AIで評価する'}</button>
       <span class="status" id="stEval"></span></div>
-    <p class="desc">知財の判断基準（このMacにだけ置いたファイル）に従って、権利内容の点数・市場性・ランク、構成要件ごとの侵害立証の容易性、既存特許を踏まえた改善案を出します。①〜⑤が済んでいるほど評価が具体的になります。点数・市場性は手で直せて、ランクはすぐ再計算されます。</p>
+    <p class="desc">知財の判断基準（ローカルにだけ置いたファイル）に従って、権利内容の点数・市場性・ランク、構成要件ごとの侵害立証の容易性、既存特許を踏まえた改善案を出します。①〜⑤が済んでいるほど評価が具体的になります。点数・市場性は手で直せて、ランクはすぐ再計算されます。</p>
     ${!c ? `<div class="banner">判断基準がまだ読み込まれていません。「判断基準を見る」→「ファイルを読み込む」で criteria.json（と元のPDF）を選んでください。</div>` : ''}
     ${!ready ? '<div class="empty">先に「1 本願の入力・分析」で構成要件を作成してください。</div>' : ''}
     <textarea rows="2" data-bind="evaluation.note" placeholder="AIへの補足（任意）例: 想定する事業はB2Bのクラウドサービス／出願前に学会発表の予定あり">${esc(ev?.note || '')}</textarea>
@@ -1572,7 +1572,7 @@ function openAISettings() {
       <div><b>Claude Code（claude コマンド）</b><div class="hint">Mac に Claude Code がインストール・ログイン済みならそのまま使えます（ご自身の Claude プランの利用枠を使用）。<br>検出: <span class="mono">${esc(st.cliPath || '見つかりません')}</span></div>
       <input type="text" id="cliPath" placeholder="パスを手動指定（任意）例: /Users/you/.claude/local/claude" value="${esc(st.cliOverride || '')}" style="width:100%;margin-top:4px"></div></label>
     <label class="opt"><input type="radio" name="aimode" value="api" ${st.mode === 'api' ? 'checked' : ''}>
-      <div><b>Anthropic APIキー</b><div class="hint">console.anthropic.com で発行したキー（従量課金）。キーは Mac のキーチェーンに保存されます。</div>
+      <div><b>Anthropic APIキー</b><div class="hint">console.anthropic.com で発行したキー（従量課金）。キーはローカルに保存されます（macOS ではキーチェーン）。</div>
       <input type="password" id="apiKey" placeholder="${st.hasKey ? '保存済み（変更する場合のみ入力）' : 'sk-ant-...'}" style="width:100%;margin-top:4px">
       <div class="row" style="margin-top:6px">
         <div class="field"><label>速い（接続テスト等）</label><input type="text" id="mQuick" value="${esc(m.quick || '')}"></div>
