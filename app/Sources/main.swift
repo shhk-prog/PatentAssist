@@ -41,6 +41,8 @@ enum Settings {
     }
     static func setModel(_ tier: String, _ v: String) { d.set(v, forKey: "model_" + tier) }
     static var apiKey: String? { Keychain.get("anthropic-api-key") }
+    static var dbURL: String { get { d.string(forKey: "dbURL") ?? "" } set { d.set(newValue, forKey: "dbURL") } }
+    static var dbName: String { get { d.string(forKey: "dbName") ?? "特許DB" } set { d.set(newValue, forKey: "dbName") } }
 }
 
 // MARK: - helpers
@@ -72,6 +74,7 @@ func findClaudeCLI() -> String {
 
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     weak var window: NSWindow?
+    var db: DBController?
     var cancels: [String: () -> Void] = [:]
     var cliPathCache: String?
     static var supportDir: URL = {
@@ -103,7 +106,18 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             if body["clearKey"] as? Bool == true { Keychain.set("anthropic-api-key", nil) }
             if let c = body["cliPath"] as? String { Settings.cliOverride = c.trimmingCharacters(in: .whitespaces) }
             if let ms = body["models"] as? [String: String] { for (k, v) in ms { Settings.setModel(k, v.trimmingCharacters(in: .whitespaces)) } }
-            replyHandler(settingsDict(refresh: true), nil)
+            if let u = body["dbURL"] as? String { Settings.dbURL = u.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let n = body["dbName"] as? String, !n.isEmpty { Settings.dbName = n }
+            replyHandler(settingsDict(refresh: body["mode"] != nil || body["cliPath"] != nil), nil)
+        case "dbOpen":
+            let url = (body["url"] as? String) ?? Settings.dbURL
+            guard let db = db, let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { replyHandler(nil, "接続先URLを設定してください"); return }
+            db.open(u, reload: body["reload"] as? Bool ?? false)
+            replyHandler(true, nil)
+        case "dbRun":
+            guard let db = db else { replyHandler(nil, "not ready"); return }
+            guard db.isOpen else { replyHandler(nil, "先に「開く・ログイン」でDBの画面を開いてください"); return }
+            db.run(action: body["action"] as? String ?? "status", payload: body["payload"] as? String ?? "{}") { result, err in replyHandler(result, err) }
         case "ask":
             let id = body["id"] as? String ?? UUID().uuidString
             let prompt = body["prompt"] as? String ?? ""
@@ -133,6 +147,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         let hasKey = (Settings.apiKey ?? "").isEmpty == false
         let mode = Settings.mode
         return ["mode": mode, "cliPath": cli, "cliOverride": Settings.cliOverride, "hasKey": hasKey,
+                "dbURL": Settings.dbURL, "dbName": Settings.dbName,
                 "ready": mode == "api" ? hasKey : !cli.isEmpty,
                 "models": ["quick": Settings.model("quick"), "default": Settings.model("default"), "complex": Settings.model("complex")]]
     }
@@ -248,6 +263,153 @@ final class WebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 }
 
+// MARK: - Patent DB window (Shareresearch-like search site), automated by princess-agent.js
+
+final class DBController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
+    var window: NSWindow?
+    var webView: WKWebView?
+    var popups: [(NSWindow, WKWebView)] = []
+    let agentSource: String
+    let onFile: (String, Data) -> Void
+    var destinations: [ObjectIdentifier: URL] = [:]
+    lazy var config: WKWebViewConfiguration = {
+        let c = WKWebViewConfiguration()
+        c.websiteDataStore = .default()   // keep the login session (cookies)
+        c.preferences.javaScriptCanOpenWindowsAutomatically = true
+        c.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        return c
+    }()
+
+    init(agentSource: String, onFile: @escaping (String, Data) -> Void) {
+        self.agentSource = agentSource; self.onFile = onFile
+    }
+    var isOpen: Bool { window != nil && webView != nil }
+
+    func open(_ url: URL, reload: Bool) {
+        if window == nil {
+            let wv = WKWebView(frame: .zero, configuration: config)
+            wv.navigationDelegate = self; wv.uiDelegate = self
+            if #available(macOS 13.3, *) { wv.isInspectable = true }
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            w.title = Settings.dbName
+            w.contentView = wv
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.setFrameAutosaveName("DBWindow")
+            if w.frame.origin == .zero { w.center() }
+            window = w; webView = wv
+            wv.load(URLRequest(url: url))
+        } else if reload {
+            webView?.load(URLRequest(url: url))
+        }
+        window?.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ n: Notification) {
+        if (n.object as? NSWindow) === window { window = nil; webView = nil }
+        popups.removeAll { $0.0 === (n.object as? NSWindow) }
+    }
+
+    /// Run the automation agent in the DB window (it walks same-origin frames itself)
+    func run(action: String, payload: String, done: @escaping (String?, String?) -> Void) {
+        guard let wv = webView else { done(nil, "DBの画面が開いていません"); return }
+        let body = "return await (\(agentSource))(action, payload);"
+        wv.callAsyncJavaScript(body, arguments: ["action": action, "payload": payload], in: nil, in: .page) { [weak self] r in
+            switch r {
+            case .success(let v): done(v as? String ?? "{}", nil)
+            case .failure(let e): done(nil, "画面の操作に失敗しました: \(e.localizedDescription)")
+            }
+            // a CSV confirmation may appear in a popup window
+            if action == "csv", let self = self {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    for (_, p) in self.popups {
+                        p.callAsyncJavaScript(body, arguments: ["action": "confirmDownload", "payload": "{}"], in: nil, in: .page) { _ in }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- downloads (CSV保存 etc.) ----
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        var attachment = false
+        if let h = navigationResponse.response as? HTTPURLResponse,
+           let cd = h.value(forHTTPHeaderField: "Content-Disposition"), cd.lowercased().contains("attachment") { attachment = true }
+        let mime = navigationResponse.response.mimeType ?? ""
+        if attachment || !navigationResponse.canShowMIMEType || mime.contains("csv") || mime.contains("octet-stream") {
+            decisionHandler(.download)
+        } else { decisionHandler(.allow) }
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let dir = Bridge.supportDir.appendingPathComponent("downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970)
+        let name = suggestedFilename.isEmpty ? "result.csv" : suggestedFilename
+        let url = dir.appendingPathComponent("\(stamp)_\(name)")
+        try? FileManager.default.removeItem(at: url)
+        destinations[ObjectIdentifier(download)] = url
+        completionHandler(url)
+    }
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let url = destinations.removeValue(forKey: ObjectIdentifier(download)), let data = try? Data(contentsOf: url) else { return }
+        let name = url.lastPathComponent.replacingOccurrences(of: "^\\d+_", with: "", options: .regularExpression)
+        onFile(name, data)
+    }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        destinations.removeValue(forKey: ObjectIdentifier(download))
+        NSLog("download failed: \(error)")
+    }
+
+    // ---- popups / dialogs / auth ----
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        let wv = WKWebView(frame: .zero, configuration: configuration)
+        wv.navigationDelegate = self; wv.uiDelegate = self
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.title = Settings.dbName; w.contentView = wv; w.isReleasedWhenClosed = false; w.delegate = self
+        w.center(); w.makeKeyAndOrderFront(nil)
+        popups.append((w, wv))
+        return wv
+    }
+    func webViewDidClose(_ webView: WKWebView) {
+        if let i = popups.firstIndex(where: { $0.1 === webView }) { popups[i].0.close() }
+    }
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let a = NSAlert(); a.messageText = message; a.runModal(); completionHandler()
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let a = NSAlert(); a.messageText = message; a.addButton(withTitle: "OK"); a.addButton(withTitle: "キャンセル")
+        completionHandler(a.runModal() == .alertFirstButtonReturn)
+    }
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let a = NSAlert(); a.messageText = prompt; a.addButton(withTitle: "OK"); a.addButton(withTitle: "キャンセル")
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24)); f.stringValue = defaultText ?? ""; a.accessoryView = f
+        completionHandler(a.runModal() == .alertFirstButtonReturn ? f.stringValue : nil)
+    }
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let p = NSOpenPanel(); p.allowsMultipleSelection = parameters.allowsMultipleSelection
+        completionHandler(p.runModal() == .OK ? p.urls : nil)
+    }
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let m = challenge.protectionSpace.authenticationMethod
+        guard [NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM, NSURLAuthenticationMethodNegotiate].contains(m),
+              challenge.previousFailureCount < 3 else { completionHandler(.performDefaultHandling, nil); return }
+        let a = NSAlert(); a.messageText = "\(challenge.protectionSpace.host) にログイン"
+        a.addButton(withTitle: "ログイン"); a.addButton(withTitle: "キャンセル")
+        let u = NSTextField(frame: NSRect(x: 0, y: 30, width: 260, height: 24)); u.placeholderString = "ユーザー名"
+        let pw = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24)); pw.placeholderString = "パスワード"
+        let v = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 56)); v.addSubview(u); v.addSubview(pw); a.accessoryView = v
+        if a.runModal() == .alertFirstButtonReturn {
+            completionHandler(.useCredential, URLCredential(user: u.stringValue, password: pw.stringValue, persistence: .forSession))
+        } else { completionHandler(.cancelAuthenticationChallenge, nil) }
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -282,6 +444,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window.frame.origin == .zero { window.center() }
         window.makeKeyAndOrderFront(nil)
         bridge.window = window
+        let agentURL = Bundle.main.resourceURL!.appendingPathComponent("web/princess-agent.js")
+        let agent = (try? String(contentsOf: agentURL, encoding: .utf8)) ?? "(async () => JSON.stringify({ok:false,reason:'agent_missing'}))"
+        bridge.db = DBController(agentSource: agent) { [weak self] name, data in
+            guard let wv = self?.webView else { return }
+            wv.callAsyncJavaScript("if (window.__onDBFile) window.__onDBFile(name, b64);",
+                                   arguments: ["name": name, "b64": data.base64EncodedString()], in: nil, in: .page) { _ in }
+            self?.window.makeKeyAndOrderFront(nil)
+        }
 
         let web = Bundle.main.resourceURL!.appendingPathComponent("web", isDirectory: true)
         webView.loadFileURL(web.appendingPathComponent("index.html"), allowingReadAccessTo: web)

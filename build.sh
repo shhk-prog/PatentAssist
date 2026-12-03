@@ -45,7 +45,7 @@ OK=0
 for C in "${COMPILERS[@]}"; do
   for S in "${SDKS[@]}"; do
     echo "--- $C / $S" >> "$LOG"
-    if "$C" -O -swift-version 5 -sdk "$S" -target "${ARCH}-apple-macos11.0" \
+    if "$C" -O -swift-version 5 -sdk "$S" -target "${ARCH}-apple-macos12.0" \
         -o "$OUT" app/Sources/main.swift -framework Cocoa -framework WebKit -framework Security >> "$LOG" 2>&1; then
       echo "  ✓ $(basename "$S") で成功"; OK=1; break 2
     fi
@@ -70,6 +70,7 @@ fi
 
 cp app/Info.plist "$APP/Contents/Info.plist"
 scripts/assemble.sh "$APP/Contents/Resources/web/index.html" >/dev/null
+cp web/src/princess-agent.js "$APP/Contents/Resources/web/princess-agent.js"
 
 echo "▶ ライブラリ取得（同梱しておくとオフラインでもPDF/Word処理が動きます。失敗しても可）"
 V="$APP/Contents/Resources/web/vendor"

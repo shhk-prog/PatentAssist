@@ -570,6 +570,7 @@ function viewQuery() {
     <div class="row" style="margin-top:8px;align-items:center"><button class="btn primary" id="btnRefine" ${aiAvailable ? '' : 'disabled'}>件数を踏まえて調整</button><span class="status" id="stRefine"></span></div>
     ${Q.tips && Q.tips.length ? `<h3>AIからのメモ</h3><ul style="margin:0;padding-left:20px">${Q.tips.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
   </div>` : ''}
+  ${NATIVE ? viewDBPanel() : ''}
   <div class="panel">
     <details class="tips"><summary>検索のコツ（一般的な進め方）</summary><ul>
       <li>概念ごとに同義語を OR でまとめた式を作り、式同士を AND（*）で掛け合わせるのが基本です。</li>
@@ -579,6 +580,126 @@ function viewQuery() {
       <li>ヒット一覧は「一覧表示」から印刷・PDF出力、または「CSV保存」で保存し、③で読み込んでください（CSVの方が要約を全文取り込める場合があります）。</li>
     </ul></details>
   </div>`;
+}
+
+// ---------- 2-3. 特許DB（Shareresearch 系）の自動操作 ----------
+let dbLog = [];
+function dbLogAdd(msg, err) { dbLog.push({ t: new Date().toLocaleTimeString('ja-JP'), msg, err: !!err }); dbLog = dbLog.slice(-30); const el = $('#dbLog'); if (el) el.innerHTML = dbLogHtml(); }
+function dbLogHtml() { return dbLog.map(l => `<div class="${l.err ? 'err' : ''}">${esc(l.t)}　${esc(l.msg)}</div>`).join('') || '<div class="hint">まだ操作していません</div>'; }
+function viewDBPanel() {
+  const st = nativeSettings || {};
+  const name = st.dbName || '特許DB';
+  const Q = S.queries;
+  const fi = Math.min(+(S.ui.dbFormula ?? 0), Math.max(0, Q.formulas.length - 1));
+  return `
+  <div class="panel">
+    <div class="toolbar"><h2 style="margin:0">${esc(name)}で検索・取り込み（自動）</h2><span class="sp"></span>
+      <button class="btn small ghost" data-act="dbSettingsToggle">接続先の設定</button></div>
+    <p class="desc">社内ネットワーク上で、アプリ内の別ウインドウに ${esc(name)} を開き、上の検索式を自動で入力して検索し、ヒット一覧（CSV保存）を「3 文献の取込・振り分け」に自動で取り込みます。ログインはご自身で行ってください（パスワードはアプリに保存しません）。</p>
+    <div id="dbSettings" class="${st.dbURL ? 'hidden' : ''}" style="margin-bottom:10px">
+      <div class="row">
+        <div class="field" style="flex:1;min-width:320px"><label>接続先URL（ログイン画面）</label><input type="text" id="dbURL" value="${esc(st.dbURL || '')}" placeholder="https://（社内の検索システムのログイン画面のURL）"></div>
+        <div class="field"><label>表示名</label><input type="text" id="dbName" value="${esc(st.dbName || '')}" placeholder="例: プリンセス"></div>
+        <button class="btn" data-act="dbSaveSettings">保存</button>
+      </div>
+      <p class="hint">URL はこの Mac にだけ保存され、プロジェクト保存ファイルや Git には入りません。</p>
+    </div>
+    <div class="row" style="align-items:center">
+      <button class="btn" data-act="dbOpen" ${st.dbURL ? '' : 'disabled'}>① 開く・ログイン</button>
+      <div class="field" style="min-width:220px"><label>使う論理式</label><select id="dbFormula">${Q.formulas.length ? Q.formulas.map((f, i) => `<option value="${i}" ${i === fi ? 'selected' : ''}>${esc(f.name)}：${esc(f.expr)}</option>`).join('') : '<option value="-1">（論理式なし：全行を AND）</option>'}</select></div>
+      <button class="btn primary" data-act="dbSearch" ${st.dbURL && Q.rows.length ? '' : 'disabled'}>② 検索を実行</button>
+      <button class="btn primary" data-act="dbImport" ${st.dbURL ? '' : 'disabled'}>③ 結果を取り込む</button>
+      <span style="flex:1"></span>
+      <div class="field" style="min-width:110px"><label>自動取り込みの上限</label><input type="number" id="dbLimit" value="${esc(S.ui.dbLimit || 300)}" min="1" style="width:110px"></div>
+      <button class="btn" data-act="dbAuto" ${st.dbURL && Q.rows.length ? '' : 'disabled'}>全自動（②→③）</button>
+    </div>
+    <div class="dblog" id="dbLog">${dbLogHtml()}</div>
+    <div class="row" style="margin-top:6px"><button class="btn small ghost" data-act="dbDiagnose">接続診断（うまく動かないとき）</button>
+      <span class="hint">画面の構造（ボタン名・入力欄の名前など。入力内容は含みません）を保存します。</span></div>
+  </div>`;
+}
+async function dbRun(action, payload = {}) {
+  const r = await nativeCall({ type: 'dbRun', action, payload: JSON.stringify(payload) });
+  return JSON.parse(r || '{}');
+}
+const DB_REASON = {
+  not_logged_in: 'ログインしていないようです。DBのウインドウでログインしてから、もう一度押してください。',
+  grid_not_found: '「高度な書誌・全文検索」の画面が見つかりません。DBのウインドウでその画面を開いてから、もう一度押してください。',
+  search_button_not_found: '「検索の開始」ボタンが見つかりません。',
+  csv_button_not_found: '「CSV保存」ボタンが見つかりません。DBのウインドウで検索結果の画面を開いてから押してください。',
+  agent_missing: 'アプリの部品（princess-agent.js）が見つかりません。./build.sh install で作り直してください。',
+};
+function dbPayload() {
+  const Q = S.queries;
+  const fi = +(($('#dbFormula') || {}).value ?? -1);
+  const rows = Q.rows.filter(r => (r.keywords || '').trim());
+  let formula = fi >= 0 && Q.formulas[fi] ? Q.formulas[fi].expr : '';
+  // 番号を詰めて入力するので、式番号を振り直す
+  const map = {}; rows.forEach((r, i) => { map[String(r.no)] = String(i + 1); });
+  if (formula) formula = formula.replace(/\d+/g, n => map[n] || n);
+  return { rows: rows.map(r => ({ item: r.item, keywords: r.keywords, method: r.method, near: r.near })), formula, srcRows: rows };
+}
+let dbWaitingFile = null;
+async function dbSearch() {
+  const p = dbPayload();
+  if (!p.rows.length) { dbLogAdd('キーワードが入った行がありません', true); return null; }
+  dbLogAdd(`検索を実行中…（${p.rows.length}行、論理式 ${p.formula || '全行AND'}）`);
+  const r = await dbRun('search', { rows: p.rows, formula: p.formula });
+  if (!r.ok) { dbLogAdd(DB_REASON[r.reason] || ('検索できませんでした: ' + r.reason), true); return null; }
+  (r.warnings || []).forEach(w => dbLogAdd('注意: ' + w, true));
+  r.rowHits.forEach((h, i) => { if (h != null && p.srcRows[i]) p.srcRows[i].hits = String(h); });
+  const fi = +(($('#dbFormula') || {}).value ?? -1);
+  if (fi >= 0 && S.queries.formulas[fi] && r.formulaHits != null) S.queries.formulas[fi].hits = String(r.formulaHits);
+  save();
+  dbLogAdd(`検索完了：論理式 ${r.formula} のヒット ${r.formulaHits ?? '（読み取れず）'} 件`);
+  return r;
+}
+async function dbImport() {
+  dbLogAdd('「CSV保存」を実行中…');
+  const r = await dbRun('csv');
+  if (!r.ok) { dbLogAdd(DB_REASON[r.reason] || ('取り込めませんでした: ' + r.reason), true); return; }
+  dbLogAdd(`押したボタン：${r.clicked.join(' → ')}。ダウンロードを待っています…（確認画面が出た場合は DB のウインドウで「保存」等を押してください）`);
+  clearTimeout(dbWaitingFile);
+  dbWaitingFile = setTimeout(() => dbLogAdd('60秒たってもファイルが届きません。DBのウインドウで CSV 保存を手動で行うと、そのまま取り込まれます。', true), 60000);
+}
+window.__onDBFile = async (name, b64) => {
+  clearTimeout(dbWaitingFile);
+  const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const file = new File([u8], name);
+  dbLogAdd(`ファイルを受け取りました：${name}`);
+  S.ui.tab = 'docs'; save(); render(); window.scrollTo(0, 0);
+  await importFiles([file]);
+  toast('検索結果を取り込みました');
+};
+async function dbHandle(act) {
+  try {
+    if (act === 'dbSettingsToggle') { $('#dbSettings').classList.toggle('hidden'); return; }
+    if (act === 'dbSaveSettings') {
+      nativeSettings = await nativeCall({ type: 'setSettings', dbURL: $('#dbURL').value, dbName: $('#dbName').value });
+      toast('保存しました'); render(); return;
+    }
+    if (act === 'dbOpen') { await nativeCall({ type: 'dbOpen' }); dbLogAdd('DBのウインドウを開きました。ログインして「高度な書誌・全文検索」まで進めてください（自動でも開きます）。'); return; }
+    if (act === 'dbSearch') { await dbSearch(); render(); return; }
+    if (act === 'dbImport') { await dbImport(); return; }
+    if (act === 'dbAuto') {
+      const limit = +($('#dbLimit').value || 300); S.ui.dbLimit = limit; save();
+      const r = await dbSearch(); render();
+      if (!r) return;
+      if (r.formulaHits == null) { dbLogAdd('ヒット件数が読み取れなかったため、取り込みは止めました。件数を確認して「③ 結果を取り込む」を押してください。', true); return; }
+      if (r.formulaHits === 0) { dbLogAdd('ヒット0件でした。キーワードを広げるか「件数を踏まえて調整」を使ってください。', true); return; }
+      if (r.formulaHits > limit) { dbLogAdd(`ヒット ${r.formulaHits} 件は上限（${limit}件）を超えるため、取り込みは止めました。「件数を踏まえて調整」で絞り込んでください。`, true); return; }
+      await dbImport(); return;
+    }
+    if (act === 'dbDiagnose') {
+      dbLogAdd('接続診断中…');
+      const r = await dbRun('diagnose');
+      const j = JSON.stringify(r.diagnose || r, null, 1);
+      await offerFile('DB接続診断.json', j, j);
+      const f = (r.diagnose || {}).found || {};
+      dbLogAdd(`診断結果：ログイン ${f.loggedIn ? '○' : '×'}／検索表 ${f.grid ? '○' : '×'}／論理式欄 ${f.formula ? '○' : '×'}／検索の開始 ${f.searchButton ? '○' : '×'}／CSV保存 ${f.csvButton ? '○' : '×'}`);
+    }
+  } catch (e) { dbLogAdd(String(e?.message || e), true); }
 }
 
 // ---------- 3. docs ----------
@@ -1015,6 +1136,7 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.dataset.scopetarget !== undefined) { S.scope.levels[+t.dataset.scopetarget].target = t.checked; save(); render(); return; }
   if (t.dataset.bind && t.dataset.bind.startsWith('scope.')) { const f = $('#scopeFig'); if (f) f.innerHTML = scopeFigHtml(); }
+  if (t.id === 'dbFormula') { S.ui.dbFormula = +t.value; save(); }
   if (t.id === 'fFilter') { S.ui.filter = t.value; save(); render(); }
   if (t.id === 'fSort') { S.ui.sort = t.value; save(); render(); }
   if (t.id === 'fileDocs') { await importFiles([...t.files]); }
@@ -1060,6 +1182,7 @@ document.addEventListener('click', async e => {
       addRecords([r], '手入力');
     }
     if (act === 'clearDocs') { if (!t.dataset.confirm) { t.dataset.confirm = 1; t.textContent = 'もう一度押すと全件削除'; return; } S.patents = []; }
+    if (act.startsWith('db')) return dbHandle(act);
     if (act === 'scopeAdd') { if (!S.scope) S.scope = { levels: [], strategy: '', note: '' }; S.scope.levels.push({ label: 'レベル' + (S.scope.levels.length + 1), title: '', desc: '', reason: '', priorArt: [], risk: '中', chance: '中', target: false }); }
     if (act === 'scopeDel') S.scope.levels.splice(i, 1);
     if (act === 'scopeUp' && i > 0) { const L = S.scope.levels; [L[i - 1], L[i]] = [L[i], L[i - 1]]; }
