@@ -33,6 +33,25 @@ os.chmod(CONF_DIR, 0o700)
 
 _cancels = {}  # id -> callable
 
+# 判断基準（Git に入れないファイル）: private/guidelines/ に置く
+GUIDE_DIRS = [DATA_DIR / "guidelines", ROOT / "private" / "guidelines"]
+
+
+def guide_file(name):
+    for d in GUIDE_DIRS:
+        f = d / name
+        if f.is_file():
+            return f
+    return None
+
+
+def guide_status():
+    out = {"hasPdf": guide_file("guideline.pdf") is not None}
+    c = guide_file("criteria.json")
+    if c:
+        out["criteria"] = c.read_text("utf-8")
+    return out
+
 
 # ---------------- settings ----------------
 def load_settings():
@@ -171,6 +190,14 @@ def handle(msg):
             return fn(rid, msg.get("prompt") or "", msg.get("tier") or "default")
         finally:
             _cancels.pop(rid, None)
+    if t == "guideGet":
+        return guide_status()
+    if t == "guideOpenPdf":
+        if not guide_file("guideline.pdf"):
+            raise RuntimeError("判断基準のPDFがありません（private/guidelines/guideline.pdf）")
+        return {"url": f"/guide.pdf?t={TOKEN}#page={int(msg.get('page') or 1)}"}
+    if t == "guideImport":
+        raise RuntimeError("Linux版では、判断基準のファイル（criteria.json と guideline.pdf）を private/guidelines/ に置いてから、画面を再読み込みしてください。")
     if t == "cancel":
         c = _cancels.pop(msg.get("id"), None)
         if c:
@@ -248,6 +275,12 @@ class Handler(BaseHTTPRequestHandler):
             i = i + len("<head>") if i >= 0 else 0
             html = html[:i] + boot_script() + html[i:]
             return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if path == "/guide.pdf":
+            q = self.path.split("?", 1)[1] if "?" in self.path else ""
+            f = guide_file("guideline.pdf")
+            if f and ("t=" + TOKEN) in q.split("&"):
+                return self._send(200, f.read_bytes(), "application/pdf")
+            return self._send(403, b"forbidden", "text/plain")
         if path.startswith("/vendor/") and "/.." not in path:
             f = WEB / path.lstrip("/")
             if f.is_file():

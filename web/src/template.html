@@ -123,6 +123,18 @@ table.mx tr.only td{background:#ecfdf3;color:var(--ok);font-weight:600}
 details.tips summary{cursor:pointer;color:var(--sub);font-size:13px}
 details.tips ul{margin:6px 0 0;padding-left:20px;font-size:13px}
 .hidden{display:none!important}
+table.rmx{border-collapse:collapse;font-size:12.5px}
+table.rmx th,table.rmx td{border:1px solid var(--line);padding:3px 9px;text-align:center}
+table.rmx th{background:#f3f5f9;font-weight:500}
+table.rmx th.vlab{writing-mode:vertical-rl}
+table.rmx td.hit{outline:3px solid var(--accent);outline-offset:-3px;font-weight:700}
+.rkA{background:#fde8e1;color:#b42318}.rkB{background:#fdf3d8;color:#8a5a00}.rkC{background:#e8f1fd;color:#1d4f91}.rkD{background:#eef1f4;color:#64748b}
+.evtop{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap}
+.bigrank{width:110px;height:110px;border-radius:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:52px;font-weight:700;line-height:1}
+.bigrank div{font-size:12px;font-weight:500;margin-top:6px}
+.rkt{display:inline-block;min-width:26px;text-align:center;border-radius:5px;padding:0 6px}
+.gitem{border:1px solid var(--line2);border-radius:6px;padding:8px 12px;margin-bottom:8px}
+.gitem ul{margin:4px 0 0;padding-left:20px;font-size:13px}
 .dblog{margin-top:10px;background:#f7f8fb;border:1px solid var(--line2);border-radius:6px;padding:8px 10px;font-size:12.5px;max-height:180px;overflow:auto}
 .dblog .err{color:#b45309}
 .sfig{background:#fff;border:1px solid var(--line);border-radius:6px;padding:22px 26px 26px;font-family:"Hiragino Sans","Noto Sans JP",sans-serif}
@@ -147,6 +159,7 @@ details.tips ul{margin:6px 0 0;padding-left:20px;font-size:13px}
   <div class="proj" id="projName"></div>
   <span id="aiState">AI: 確認中…</span>
   <button class="hbtn hidden" id="btnAISettings">AI設定</button>
+  <button class="hbtn hidden" id="btnGuide">判断基準</button>
   <button class="hbtn" id="btnSaveProj">プロジェクト保存</button>
   <label class="hbtn">プロジェクト読込<input type="file" id="fileProj" accept=".json" hidden></label>
   <button class="hbtn" id="btnNew">新規</button>
@@ -157,7 +170,8 @@ details.tips ul{margin:6px 0 0;padding-left:20px;font-size:13px}
   <button data-tab="docs"><span class="n">3</span>文献の取込・振り分け</button>
   <button data-tab="summary"><span class="n">4</span>差異のまとめ</button>
   <button data-tab="scope"><span class="n">5</span>権利範囲</button>
-  <button data-tab="report"><span class="n">6</span>報告書</button>
+  <button data-tab="eval"><span class="n">6</span>知財評価</button>
+  <button data-tab="report"><span class="n">7</span>報告書</button>
 </nav>
 <main id="main"></main>
 <div class="toast" id="toast"></div>

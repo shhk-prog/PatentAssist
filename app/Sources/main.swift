@@ -2,6 +2,7 @@
 import Cocoa
 import WebKit
 import Security
+import PDFKit
 
 // MARK: - Keychain
 
@@ -109,6 +110,13 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             if let u = body["dbURL"] as? String { Settings.dbURL = u.trimmingCharacters(in: .whitespacesAndNewlines) }
             if let n = body["dbName"] as? String, !n.isEmpty { Settings.dbName = n }
             replyHandler(settingsDict(refresh: body["mode"] != nil || body["cliPath"] != nil), nil)
+        case "guideGet":
+            replyHandler(Guidelines.status(), nil)
+        case "guideOpenPdf":
+            if Guidelines.openPDF(page: body["page"] as? Int ?? 1) { replyHandler(true, nil) }
+            else { replyHandler(nil, "判断基準のPDFがありません") }
+        case "guideImport":
+            Guidelines.importFiles(window: window) { replyHandler(Guidelines.status(), nil) }
         case "dbOpen":
             let url = (body["url"] as? String) ?? Settings.dbURL
             guard let db = db, let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { replyHandler(nil, "接続先URLを設定してください"); return }
@@ -260,6 +268,65 @@ final class WebDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let a = NSAlert(); a.messageText = message; a.runModal(); completionHandler()
+    }
+}
+
+// MARK: - Local (non-git) judging criteria: criteria.json + guideline.pdf
+
+enum Guidelines {
+    static var userDir: URL {
+        let u = Bridge.supportDir.appendingPathComponent("guidelines", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+    static var bundleDir: URL? { Bundle.main.resourceURL?.appendingPathComponent("guidelines", isDirectory: true) }
+    /// user-imported files win over the ones bundled at build time (from private/guidelines)
+    static func find(_ name: String) -> URL? {
+        for d in [userDir, bundleDir].compactMap({ $0 }) {
+            let u = d.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+        }
+        return nil
+    }
+    static func status() -> [String: Any] {
+        var out: [String: Any] = ["hasPdf": find("guideline.pdf") != nil]
+        if let u = find("criteria.json"), let s = try? String(contentsOf: u, encoding: .utf8) { out["criteria"] = s }
+        return out
+    }
+    static var pdfWindow: NSWindow?
+    static var pdfView: PDFView?
+    static func openPDF(page: Int) -> Bool {
+        guard let u = find("guideline.pdf"), let doc = PDFDocument(url: u) else { return false }
+        if pdfWindow == nil {
+            let v = PDFView(); v.autoScales = true; v.displayMode = .singlePageContinuous
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            w.title = "判断基準"; w.contentView = v; w.isReleasedWhenClosed = false
+            w.setFrameAutosaveName("GuideWindow"); if w.frame.origin == .zero { w.center() }
+            pdfWindow = w; pdfView = v
+        }
+        if pdfView?.document?.documentURL != u { pdfView?.document = doc }
+        if let pg = pdfView?.document?.page(at: max(0, page - 1)) { pdfView?.go(to: pg) }
+        pdfWindow?.makeKeyAndOrderFront(nil)
+        return true
+    }
+    static func importFiles(window: NSWindow?, done: @escaping () -> Void) {
+        let p = NSOpenPanel()
+        p.allowsMultipleSelection = true; p.canChooseDirectories = false
+        p.allowedFileTypes = ["pdf", "json"]
+        p.message = "判断基準のPDF（研修資料など）と criteria.json を選んでください"
+        let handle: (NSApplication.ModalResponse) -> Void = { r in
+            if r == .OK {
+                for u in p.urls {
+                    let name = u.pathExtension.lowercased() == "pdf" ? "guideline.pdf" : "criteria.json"
+                    let dst = userDir.appendingPathComponent(name)
+                    try? FileManager.default.removeItem(at: dst)
+                    try? FileManager.default.copyItem(at: u, to: dst)
+                }
+            }
+            done()
+        }
+        if let w = window { p.beginSheetModal(for: w, completionHandler: handle) } else { handle(p.runModal()) }
     }
 }
 

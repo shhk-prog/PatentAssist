@@ -19,6 +19,7 @@ function blankState() {
     patents: [],
     overall: null,
     scope: null,
+    evaluation: null,
     ui: { tab: 'draft', filter: 'all', sort: 'score', q: '', open: {} },
   };
 }
@@ -107,7 +108,7 @@ async function initAI() {
   el.classList.toggle('on', aiAvailable);
   render();
 }
-initAI();
+initAI().then(() => loadGuide()).then(() => render());
 const ERR = {
   not_granted: 'AIの利用が許可されませんでした。', sampling_disabled: 'このアカウントではAIを利用できません。',
   native_error: '', rate_limited: '利用上限または呼び出しが多すぎます。少し待ってから再実行してください。', session_expired: 'claude.ai に再ログインしてください。',
@@ -510,7 +511,7 @@ function render() {
   $('#projName').textContent = S.project.title ? '本願: ' + S.project.title : '';
   const m = $('#main');
   const banner = aiAvailable ? '' : NATIVE ? `<div class="banner">AI機能（分析・検索式提案・振り分け・差異まとめ）を使うには、右上の<b>「AI設定」</b>で Claude Code（claude コマンド）または Anthropic APIキーを設定してください。PDF/CSVの読み込み・手動の振り分け・報告書作成はこのままでも使えます。</div>` : `<div class="banner">AI機能（分析・検索式提案・振り分け・差異まとめ）は、このページを claude.ai 上で開いたときに使えます。PDF/CSVの読み込み、キーワード一致による簡易スコア、手動での振り分け、報告書作成はこのままでも使えます。</div>`;
-  m.innerHTML = banner + ({ draft: viewDraft, query: viewQuery, docs: viewDocs, summary: viewSummary, scope: viewScope, report: viewReport }[S.ui.tab])();
+  m.innerHTML = banner + ({ draft: viewDraft, query: viewQuery, docs: viewDocs, summary: viewSummary, scope: viewScope, eval: viewEval, report: viewReport }[S.ui.tab])();
   afterRender();
 }
 function afterRender() {
@@ -1043,7 +1044,212 @@ async function scopePng(withReasons) {
   return await new Promise(res => c.toBlob(res, 'image/png'));
 }
 
-// ---------- 6. report ----------
+// ---------- 判断基準（Git に入れないローカルファイル） ----------
+let guide = { supported: false, hasPdf: false, crit: null, error: '' };
+async function loadGuide() {
+  if (!NATIVE) return;
+  try {
+    const g = await nativeCall({ type: 'guideGet' });
+    guide.supported = true; guide.hasPdf = !!g.hasPdf; guide.error = '';
+    guide.crit = null;
+    if (g.criteria) { try { guide.crit = JSON.parse(g.criteria); } catch (e) { guide.error = 'criteria.json を読めませんでした: ' + e.message; } }
+  } catch (e) { guide.supported = false; }
+  const b = $('#btnGuide'); if (b) b.classList.toggle('hidden', !guide.supported);
+}
+async function openGuidePdf(page) {
+  try {
+    const r = await nativeCall({ type: 'guideOpenPdf', page: page || 1 });
+    if (r && r.url) window.open(r.url, '_blank');
+  } catch (e) { toast(String(e?.message || e)); }
+}
+function rankMatrixHtml(c, hi) {
+  const m = c && c.rankMatrix; if (!m) return '';
+  return `<table class="rmx"><tr><th colspan="2" rowspan="2"></th><th colspan="${m.cols.length}">${esc(m.colsLabel)}</th></tr>
+    <tr>${m.cols.map(x => `<th>${esc(x)}</th>`).join('')}</tr>
+    ${m.rows.map((r, i) => `<tr>${i === 0 ? `<th rowspan="${m.rows.length}" class="vlab">${esc(m.rowsLabel)}</th>` : ''}<th>${esc(r)}</th>${m.table[i].map((v, j) => `<td class="rk rk${esc(v)} ${hi && hi[0] === i && hi[1] === j ? 'hit' : ''}">${esc(v)}</td>`).join('')}</tr>`).join('')}</table>`;
+}
+function pageBtns(pages) { return (pages || []).filter(Boolean).map(p => `<button class="btn small ghost" data-guidepage="${esc(p)}">p.${esc(p)}</button>`).join(''); }
+function openGuideModal() {
+  const c = guide.crit;
+  const d = document.createElement('div');
+  d.className = 'modal-bg';
+  d.innerHTML = `<div class="modal" style="width:min(900px,96vw);max-height:86vh;overflow:auto">
+    <div class="toolbar"><h2 style="margin:0">${esc(c?.title || '判断基準')}</h2><span class="sp"></span>
+      ${guide.hasPdf ? '<button class="btn small" data-guidepage="1">PDFを開く</button>' : ''}
+      <button class="btn small" id="guideImport">ファイルを読み込む</button>
+      <button class="btn small ghost" id="guideClose">閉じる</button></div>
+    ${c?.note ? `<p class="hint">${esc(c.note)}</p>` : ''}
+    ${guide.error ? `<div class="banner">${esc(guide.error)}</div>` : ''}
+    ${!c ? `<div class="empty">判断基準がまだありません。<br>「ファイルを読み込む」で <b>criteria.json</b>（と元のPDF）を選ぶか、リポジトリの <span class="mono">private/guidelines/</span> に置いてから <span class="mono">./build.sh install</span> し直してください。<br>どちらも Git には入りません。</div>` : `
+      <h3>ランク（${esc(c.rankMatrix?.rowsLabel)} × ${esc(c.rankMatrix?.colsLabel)}）${pageBtns([c.rankMatrix?.page])}</h3>
+      ${rankMatrixHtml(c)}
+      <h3>${esc(c.rankMatrix?.colsLabel || '権利内容')}の評価項目</h3>
+      ${(c.rightsItems || []).map(it => `<div class="gitem"><div class="toolbar" style="margin:0"><b>${esc(it.name)}</b><span class="hint">（${esc(it.max)}点満点）</span><span class="sp"></span>${pageBtns(it.pages)}</div><ul>${(it.guide || []).map(g => `<li>${esc(g)}</li>`).join('')}</ul></div>`).join('')}
+      ${(c.penalties || []).map(p => `<div class="gitem"><b>${esc(p.name)}</b> <span class="hint">（${esc(p.points)}点）</span></div>`).join('')}
+      ${c.rightsRankThresholds ? `<p class="hint">合計点→${esc(c.rankMatrix?.colsLabel || '権利内容')}ランク：A ${esc(c.rightsRankThresholds.A)}点以上／B ${esc(c.rightsRankThresholds.B)}点以上／C ${esc(c.rightsRankThresholds.C)}点以上／それ未満 D${c.rightsRankThresholds.provisional ? '（仮）' : ''}。${esc(c.rightsRankThresholds.note || '')}</p>` : ''}
+      ${c.marketGuide ? `<h3>${esc(c.rankMatrix?.rowsLabel || '市場性')}の考え方</h3><ul>${(c.marketGuide.hints || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>${c.marketGuide.note ? `<p class="hint">${esc(c.marketGuide.note)}</p>` : ''}` : ''}
+      ${c.proofApproaches ? `<h3>侵害立証のアプローチ（易→難）</h3><ol>${c.proofApproaches.map(a => `<li>${esc(a.method)}${a.note ? `<span class="hint">（${esc(a.note)}）</span>` : ''}</li>`).join('')}</ol>` : ''}
+      ${c.lowObservability ? `<h3>監視性が低い特許の例</h3><table class="t"><tr><th>分野</th><th>例</th><th>立証（推認）のアプローチ</th></tr>${c.lowObservability.map(r => `<tr><td>${esc(r.field)}</td><td>${esc(r.example)}</td><td>${esc(r.approach)}</td></tr>`).join('')}</table>` : ''}
+      ${c.principles ? `<h3>原則</h3><ul>${c.principles.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`}
+  </div>`;
+  document.body.appendChild(d);
+  d.addEventListener('click', async e => {
+    const t = e.target;
+    if (t === d || t.id === 'guideClose') d.remove();
+    if (t.dataset.guidepage) openGuidePdf(+t.dataset.guidepage);
+    if (t.id === 'guideImport') {
+      try { await nativeCall({ type: 'guideImport' }); await loadGuide(); d.remove(); openGuideModal(); render(); toast('判断基準を読み込みました'); }
+      catch (err) { toast(String(err?.message || err)); }
+    }
+  });
+}
+
+// ---------- 6. 知財評価（ランク・侵害立証容易性・改善案） ----------
+const PROOF = ['容易', 'やや困難', '困難'];
+function evalCalc(ev, c) {
+  if (!ev || !c || !ev.scores) return null;
+  const items = c.rightsItems || [];
+  const sc = ev.scores || {};
+  let total = 0;
+  for (const it of items) total += Math.max(0, Math.min(+it.max, +(sc[it.key] ?? 0)));
+  for (const p of c.penalties || []) if (ev.penalties?.[p.key]) total += +p.points;
+  total = Math.round(total * 10) / 10;
+  const th = c.rightsRankThresholds || {};
+  const rights = total >= th.A ? 'A' : total >= th.B ? 'B' : total >= th.C ? 'C' : 'D';
+  const m = c.rankMatrix;
+  const mi = m ? m.rows.indexOf(ev.marketRank) : -1, ri = m ? m.cols.indexOf(rights) : -1;
+  const rank = mi >= 0 && ri >= 0 ? m.table[mi][ri] : '';
+  const max = items.reduce((a, it) => a + +it.max, 0);
+  return { total, max, rights, rank, cell: [mi, ri] };
+}
+function promptEval(c) {
+  const rel = S.patents.filter(p => ['ほぼ同じ', '部分的に関係あり'].includes(effLabel(p)))
+    .sort((a, b) => (b.ai?.score || 0) - (a.ai?.score || 0)).slice(0, 20);
+  const L = S.scope?.levels || [];
+  const O = S.overall || {};
+  const crit = { ...c }; delete crit.pdf;
+  return `${ROLE}
+社内の知財部門の判断基準（下の JSON）に従って、本願の特許としての価値を評価し、改善案を出してください。
+「技術の良し悪し」ではなく「権利としての良し悪し（活用のしやすさ）」で評価すること。
+
+## 判断基準（JSON）
+${JSON.stringify(crit)}
+
+## 本願
+名称: ${S.project.title}
+要旨: ${S.analysis.summary}
+構成要件（請求項1相当）:
+${S.analysis.elements.map(e => e.id + ': ' + e.text).join('\n')}
+${L.length ? '\n## 検討中の権利範囲（★＝狙う段階）\n' + L.map(l => `${l.target ? '★' : '・'}${l.label}：${l.title} ／ ${l.desc}`).join('\n') : ''}
+
+## 原稿（抜粋）
+<<<
+${(S.project.draftText || '（なし）').slice(0, 12000)}
+>>>
+
+## 先行技術調査の結果（全${S.patents.length}件中、関係のある文献）
+${rel.map(p => `${p.pubNo}｜${p.title}｜${effLabel(p)}｜対比:${Object.entries(p.ai?.match || {}).map(([k, v]) => k + v).join(' ')}\n共通点: ${p.ai?.common || ''}\n差異: ${p.ai?.diff || ''}`).join('\n\n') || '（関係のある文献なし／未判定）'}
+${O.novelty ? '\n## 本願にしかない特徴（調査の所見）\n' + [].concat(O.novelty).join('\n') : ''}
+${S.evaluation?.note ? '\n## 利用者からの補足\n' + S.evaluation.note : ''}
+
+## やること
+1. 判断基準の rightsItems の各項目（key ごと）に点数を付ける（0〜max、0.5刻み）。理由も1〜2文。
+2. ${c.rankMatrix?.rowsLabel || '市場性'}を A〜D で判定し、理由を書く（marketGuide を参考に）。
+3. 構成要件ごとに侵害立証の容易性（容易／やや困難／困難）と、侵害をどう発見・立証するか（proofApproaches のどれで、具体的に何を見るか）を書く。請求項全体の立証容易性は「最も難しい構成要件」に合わせる。
+4. 他社が回避するならどこを設計変更するか。
+5. 改善案：既存特許（上の調査結果）との差を保ちつつ、ランクと侵害立証容易性を上げる具体策を 3〜5 個。立証困難な要件を外から確認できる表現に置き換える、上位概念化する、構成要件を減らす、従属請求項に回す、別の実施形態（実施主体の変更・機能配置の違い）を明細書に足す、など。参考にした既存特許の番号を basedOn に。改善後の請求項の例も。
+6. 改善案をすべて反映した場合の見込みの点数。
+${L.length ? '7. 権利範囲の各段階について、侵害立証の容易性と一言コメント。' : ''}
+
+## 出力（JSON のみ）
+{"scores":{"proof":0,"patentability":0,"breadth":0,"spec":0},"scoreReasons":{"proof":"…","patentability":"…","breadth":"…","spec":"…"},
+"marketRank":"B","marketReason":"…",
+"elements":[{"id":"A","proof":"容易","how":"…","reason":"…"}],
+"proofOverall":"やや困難","proofReason":"…",
+"designAround":["…"],
+"improvements":[{"title":"…","detail":"…","basedOn":["特開…"],"effect":"どの項目がどう上がるか","claimDraft":"…"}],
+"embodiments":["追加するとよい別の実施形態"],
+"scoresAfter":{"proof":0,"patentability":0,"breadth":0,"spec":0},"afterComment":"…",
+"levelEvals":[{"label":"レベル2","proof":"容易","comment":"…"}],
+"summary":"総評（2〜3文）"}
+scores のキーは判断基準の rightsItems の key に合わせること。`;
+}
+function viewEval() {
+  const c = guide.crit, ev = S.evaluation;
+  const calc = evalCalc(ev, c);
+  const calcAfter = ev?.scoresAfter ? evalCalc({ ...ev, scores: ev.scoresAfter }, c) : null;
+  const ready = S.analysis.elements.length;
+  const items = c?.rightsItems || [];
+  const pr = v => `<span class="pill ${v === '容易' ? 'none' : v === '困難' ? 'same' : 'part'}">${esc(v || '-')}</span>`;
+  const list = a => (a || []).map(x => `<li>${esc(x)}</li>`).join('');
+  if (!NATIVE || !guide.supported) return `<div class="panel"><h2>知財評価</h2><div class="empty">この機能はアプリ版（macOS / Linux）で使えます。</div></div>`;
+  return `
+  <div class="panel">
+    <div class="toolbar"><h2 style="margin:0">知財評価（ランク・侵害立証容易性・改善案）</h2><span class="sp"></span>
+      <button class="btn" data-act="guideOpen">判断基準を見る</button>
+      <button class="btn primary" id="btnEval" ${aiAvailable && ready && c ? '' : 'disabled'}>${calc ? 'AIで評価し直す' : 'AIで評価する'}</button>
+      <span class="status" id="stEval"></span></div>
+    <p class="desc">知財の判断基準（このMacにだけ置いたファイル）に従って、権利内容の点数・市場性・ランク、構成要件ごとの侵害立証の容易性、既存特許を踏まえた改善案を出します。①〜⑤が済んでいるほど評価が具体的になります。点数・市場性は手で直せて、ランクはすぐ再計算されます。</p>
+    ${!c ? `<div class="banner">判断基準がまだ読み込まれていません。「判断基準を見る」→「ファイルを読み込む」で criteria.json（と元のPDF）を選んでください。</div>` : ''}
+    ${!ready ? '<div class="empty">先に「1 本願の入力・分析」で構成要件を作成してください。</div>' : ''}
+    <textarea rows="2" data-bind="evaluation.note" placeholder="AIへの補足（任意）例: 想定する事業はB2Bのクラウドサービス／出願前に学会発表の予定あり">${esc(ev?.note || '')}</textarea>
+  </div>
+  ${ev && c && calc ? `
+  <div class="panel">
+    <div class="evtop">
+      <div class="bigrank rk${esc(calc.rank)}">${esc(calc.rank || '?')}<div>総合ランク</div></div>
+      <div style="flex:1;min-width:280px">
+        <div class="row" style="gap:18px;align-items:center">
+          <div><span class="hint">${esc(c.rankMatrix?.colsLabel || '権利内容')}</span> <b class="rkt rk${esc(calc.rights)}">${esc(calc.rights)}</b> <span class="hint">（${calc.total} / ${calc.max}点${c.rightsRankThresholds?.provisional ? '・換算は仮' : ''}）</span></div>
+          <div><span class="hint">${esc(c.rankMatrix?.rowsLabel || '市場性')}</span>
+            <select data-evmarket>${(c.rankMatrix?.rows || []).map(r => `<option ${r === ev.marketRank ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></div>
+          <div><span class="hint">侵害立証</span> ${pr(ev.proofOverall)}</div>
+          ${calcAfter ? `<div><span class="hint">改善案を反映した見込み</span> <b class="rkt rk${esc(calcAfter.rank)}">${esc(calcAfter.rank)}</b> <span class="hint">（${calcAfter.total}点）</span></div>` : ''}
+        </div>
+        <p class="prose" style="margin:8px 0 0">${esc(ev.summary || '')}</p>
+        <p class="hint">${esc(ev.marketReason || '')}</p>
+      </div>
+      <div>${rankMatrixHtml(c, calc.cell)}</div>
+    </div>
+    <h3>${esc(c.rankMatrix?.colsLabel || '権利内容')}の内訳</h3>
+    <table class="t"><tr><th style="width:170px">項目</th><th style="width:120px">点数</th><th>理由</th><th style="width:110px">改善後の見込み</th><th style="width:60px"></th></tr>
+      ${items.map(it => `<tr><td>${esc(it.name)}</td>
+        <td><input type="number" step="0.5" min="0" max="${esc(it.max)}" data-evscore="${esc(it.key)}" value="${esc(ev.scores?.[it.key] ?? 0)}" style="width:70px"> / ${esc(it.max)}</td>
+        <td>${esc(ev.scoreReasons?.[it.key] || '')}</td><td class="hint">${ev.scoresAfter?.[it.key] != null ? esc(ev.scoresAfter[it.key]) : ''}</td><td>${pageBtns((it.pages || []).slice(0, 1))}</td></tr>`).join('')}
+      ${(c.penalties || []).map(p => `<tr><td>${esc(p.name)}</td><td colspan="4"><label class="hint" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-evpen="${esc(p.key)}" ${ev.penalties?.[p.key] ? 'checked' : ''}> あり（${esc(p.points)}点）</label></td></tr>`).join('')}
+    </table>
+  </div>
+  <div class="panel">
+    <h2>構成要件ごとの侵害立証容易性</h2>
+    <p class="desc">請求項全体の立証容易性は「最も立証が難しい構成要件」で決まります。立証が難しい要件に、容易な要件を足しても容易にはなりません。</p>
+    <table class="t"><tr><th style="width:40px"></th><th>構成要件</th><th style="width:110px">立証</th><th>どうやって発見・立証するか</th></tr>
+      ${(ev.elements || []).map((e, i) => { const el = S.analysis.elements.find(x => x.id === e.id); return `<tr><td><b>${esc(e.id)}</b></td><td>${esc(el?.text || '')}</td>
+        <td><select data-evproof="${i}">${PROOF.map(v => `<option ${v === e.proof ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+        <td>${esc(e.how || '')}${e.reason ? `<div class="hint">${esc(e.reason)}</div>` : ''}</td></tr>`; }).join('')}
+    </table>
+    <p class="hint">${esc(ev.proofReason || '')}</p>
+    ${ev.designAround?.length ? `<h3>他社が回避するとしたら</h3><ul>${list(ev.designAround)}</ul>` : ''}
+    ${ev.levelEvals?.length ? `<h3>権利範囲の段階ごと</h3><table class="t"><tr><th style="width:120px">段階</th><th style="width:110px">立証</th><th>コメント</th></tr>${ev.levelEvals.map(l => `<tr><td>${esc(l.label)}</td><td>${pr(l.proof)}</td><td>${esc(l.comment || '')}</td></tr>`).join('')}</table>` : ''}
+  </div>
+  <div class="panel">
+    <h2>改善案（既存特許を踏まえて）</h2>
+    ${(ev.improvements || []).map((m, i) => `<div class="slevel"><b>${i + 1}. ${esc(m.title)}</b>
+      <p style="margin:4px 0">${esc(m.detail)}</p>
+      <dl class="kv"><dt>効果</dt><dd>${esc(m.effect || '')}</dd>
+      ${m.basedOn?.length ? `<dt>参考にした特許</dt><dd class="mono">${esc(m.basedOn.join('、'))}</dd>` : ''}
+      ${m.claimDraft ? `<dt>請求項の例</dt><dd>${esc(m.claimDraft)}</dd>` : ''}</dl></div>`).join('') || '<div class="empty">改善案はありません</div>'}
+    ${ev.embodiments?.length ? `<h3>明細書に足すとよい別の実施形態</h3><ul>${list(ev.embodiments)}</ul>` : ''}
+    ${ev.afterComment ? `<p class="hint">${esc(ev.afterComment)}</p>` : ''}
+    <p class="hint">AIの評価は参考情報です。正式なランクは知財部門の評価で決まります。</p>
+  </div>` : ''}`;
+}
+function evalReportRows() {
+  const c = guide.crit, ev = S.evaluation, calc = evalCalc(ev, c);
+  if (!ev || !c || !calc) return null;
+  return { c, ev, calc };
+}
+
+// ---------- 7. report ----------
 function reportData() {
   const P = S.project;
   const rows = S.queries.rows;
@@ -1097,7 +1303,11 @@ function reportHtml() {
   ${R.scope.length ? `<p><b>5. 狙いたい権利範囲</b>（★＝狙いたい範囲）</p>
   <table><tr><th>段階</th><th>権利範囲</th><th>理由</th><th>関連文献</th><th>抵触リスク／見込み</th></tr>
   ${R.scope.map(l => `<tr><td>${l.target ? '★' : ''}${esc(l.label)}</td><td><b>${esc(l.title)}</b><br>${esc(l.desc)}</td><td>${esc(l.reason || '')}</td><td>${esc((l.priorArt || []).join('、'))}</td><td>${esc(l.risk || '')}／${esc(l.chance || '')}</td></tr>`).join('')}</table>
-  ${S.scope.strategy ? `<p>出願の組み立て方：${esc(S.scope.strategy)}</p>` : ''}` : ''}`;
+  ${S.scope.strategy ? `<p>出願の組み立て方：${esc(S.scope.strategy)}</p>` : ''}` : ''}
+  ${(() => { const E = evalReportRows(); if (!E) return ''; const { c, ev, calc } = E; return `<p><b>${R.scope.length ? 6 : 5}. 知財評価（参考）</b><br>総合ランク：${esc(calc.rank)}（${esc(c.rankMatrix?.rowsLabel)} ${esc(ev.marketRank)} × ${esc(c.rankMatrix?.colsLabel)} ${esc(calc.rights)}：${calc.total}/${calc.max}点）／侵害立証：${esc(ev.proofOverall || '')}</p>
+  <table><tr><th>項目</th><th>点数</th><th>理由</th></tr>${(c.rightsItems || []).map(it => `<tr><td>${esc(it.name)}</td><td>${esc(ev.scores?.[it.key] ?? 0)} / ${esc(it.max)}</td><td>${esc(ev.scoreReasons?.[it.key] || '')}</td></tr>`).join('')}</table>
+  <table><tr><th>構成要件</th><th>立証</th><th>発見・立証の方法</th></tr>${(ev.elements || []).map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.proof)}</td><td>${esc(e.how || '')}</td></tr>`).join('')}</table>
+  ${ev.improvements?.length ? `<p>改善案：</p><ol>${ev.improvements.map(m => `<li><b>${esc(m.title)}</b>：${esc(m.detail)}${m.basedOn?.length ? `（参考：${esc(m.basedOn.join('、'))}）` : ''}</li>`).join('')}</ol>` : ''}`; })()}`;
 }
 // --- docx builder (minimal OOXML) ---
 function x(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
@@ -1132,6 +1342,15 @@ async function buildDocx() {
       [1000, 2700, 3200, 1300, 900]);
     if (S.scope.strategy) body += wP('出願の組み立て方：' + S.scope.strategy, { ind: 420, after: 120 });
   }
+  const E = evalReportRows();
+  if (E) {
+    const { c, ev, calc } = E;
+    body += wP(`${R.scope.length ? 6 : 5}. 知財評価（参考）`, { b: true });
+    body += wP(`総合ランク：${calc.rank}（${c.rankMatrix?.rowsLabel || ''} ${ev.marketRank} × ${c.rankMatrix?.colsLabel || ''} ${calc.rights}：${calc.total}/${calc.max}点）／侵害立証：${ev.proofOverall || ''}`, { ind: 420, after: 120 });
+    body += wTable(['項目', '点数', '理由'], (c.rightsItems || []).map(it => [it.name, `${ev.scores?.[it.key] ?? 0} / ${it.max}`, ev.scoreReasons?.[it.key] || '']), [2000, 1200, 5900]);
+    body += wTable(['構成要件', '立証', '発見・立証の方法'], (ev.elements || []).map(e => [e.id, e.proof || '', e.how || '']), [1000, 1200, 6900]);
+    if (ev.improvements?.length) body += wP('改善案：\n' + ev.improvements.map((m, i) => `${i + 1}. ${m.title}：${m.detail}${m.basedOn?.length ? `（参考：${m.basedOn.join('、')}）` : ''}`).join('\n'), { ind: 420, after: 120 });
+  }
   const doc = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1701" w:right="1304" w:bottom="1701" w:left="1304" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const z = new JSZip();
   z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
@@ -1148,7 +1367,7 @@ function csvOut() {
 }
 function mdOut() {
   const R = reportData(), P = R.P, concl = $('#repConclusion')?.value ?? R.conclusion;
-  return `# 特許検索結果\n\n${fmtDate(P.reportDate)}　${P.org}　${P.author}\n\n## 1. 出願特許名\n「${P.title}」\n\n## 2. 検索日\n${fmtDate(P.searchDate)}\n\n## 3. 検索式\n検索論理式：${R.formulas}\n\n| 式 | 検索項目 | キーワード | 検索方式 | 近傍距離 | ヒット件数 |\n|---|---|---|---|---|---|\n${R.rows.map(r => `| ${r.no} | ${r.item} | ${r.keywords} | ${r.method} | ${r.near || ''} | ${r.hits || ''} |`).join('\n')}\n\n## 4. 調査結果\n${concl}\n\n${R.scope.length ? `## 5. 狙いたい権利範囲\n\n${scopeText().replace(/^狙いたい権利範囲\n\n/, '')}\n\n` : ''}${R.rel.length ? `| 文献番号 | 名称 | 判定 | 本願との差異 |\n|---|---|---|---|\n${R.rel.map(p => `| ${p.pubNo} | ${p.title} | ${effLabel(p)} | ${(p.ai?.diff || p.note || '').replace(/\|/g, '/')} |`).join('\n')}` : ''}\n`;
+  return `# 特許検索結果\n\n${fmtDate(P.reportDate)}　${P.org}　${P.author}\n\n## 1. 出願特許名\n「${P.title}」\n\n## 2. 検索日\n${fmtDate(P.searchDate)}\n\n## 3. 検索式\n検索論理式：${R.formulas}\n\n| 式 | 検索項目 | キーワード | 検索方式 | 近傍距離 | ヒット件数 |\n|---|---|---|---|---|---|\n${R.rows.map(r => `| ${r.no} | ${r.item} | ${r.keywords} | ${r.method} | ${r.near || ''} | ${r.hits || ''} |`).join('\n')}\n\n## 4. 調査結果\n${concl}\n\n${R.scope.length ? `## 5. 狙いたい権利範囲\n\n${scopeText().replace(/^狙いたい権利範囲\n\n/, '')}\n\n` : ''}${(() => { const E = evalReportRows(); if (!E) return ''; const { c, ev, calc } = E; return `## 知財評価（参考）\n総合ランク：${calc.rank}（${c.rankMatrix?.rowsLabel} ${ev.marketRank} × ${c.rankMatrix?.colsLabel} ${calc.rights}：${calc.total}/${calc.max}点）／侵害立証：${ev.proofOverall || ''}\n\n${(ev.improvements || []).map((m, i) => `${i + 1}. ${m.title}：${m.detail}`).join('\n')}\n\n`; })()}${R.rel.length ? `| 文献番号 | 名称 | 判定 | 本願との差異 |\n|---|---|---|---|\n${R.rel.map(p => `| ${p.pubNo} | ${p.title} | ${effLabel(p)} | ${(p.ai?.diff || p.note || '').replace(/\|/g, '/')} |`).join('\n')}` : ''}\n`;
 }
 
 // ================= events =================
@@ -1157,17 +1376,22 @@ document.addEventListener('input', e => {
   if (t.dataset.bind) {
     if (t.dataset.bind.startsWith('overall.') && !S.overall) S.overall = {};
     if (t.dataset.bind.startsWith('scope.') && !S.scope) S.scope = { levels: [], strategy: '', note: '' };
+    if (t.dataset.bind.startsWith('evaluation.') && !S.evaluation) S.evaluation = { note: '' };
     setPath(t.dataset.bind, t.value);
     if (t.dataset.bind === 'project.title') $('#projName').textContent = t.value ? '本願: ' + t.value : '';
   }
   if (t.dataset.terms !== undefined) { S.analysis.concepts[+t.dataset.terms].terms = t.value.split(/[,、，]\s*/).map(s => s.trim()).filter(Boolean); save(); }
   if (t.dataset.bind && t.dataset.bind.startsWith('scope.')) { const f = $('#scopeFig'); if (f) f.innerHTML = scopeFigHtml(); }
+  if (t.dataset.evscore !== undefined) { S.evaluation.scores[t.dataset.evscore] = +t.value; save(); clearTimeout(t._t); t._t = setTimeout(() => { const y = scrollY; render(); scrollTo(0, y); }, 600); }
   if (t.dataset.scopeart !== undefined) { S.scope.levels[+t.dataset.scopeart].priorArt = t.value.split(/[,、，]\s*/).map(v => v.trim()).filter(Boolean); save(); }
   if (t.dataset.pnote) { const p = S.patents.find(x => x.id === t.dataset.pnote); if (p) { p.note = t.value; save(); } }
   if (t.id === 'fQ') { S.ui.q = t.value; save(); clearTimeout(t._t); t._t = setTimeout(() => { const pos = t.selectionStart; render(); const n = $('#fQ'); n.focus(); n.setSelectionRange(pos, pos); }, 350); }
 });
 document.addEventListener('change', async e => {
   const t = e.target;
+  if (t.dataset.evmarket !== undefined) { S.evaluation.marketRank = t.value; save(); const y = scrollY; render(); scrollTo(0, y); return; }
+  if (t.dataset.evpen !== undefined) { S.evaluation.penalties = { ...(S.evaluation.penalties || {}), [t.dataset.evpen]: t.checked }; save(); const y = scrollY; render(); scrollTo(0, y); return; }
+  if (t.dataset.evproof !== undefined) { S.evaluation.elements[+t.dataset.evproof].proof = t.value; save(); return; }
   if (t.dataset.scopetarget !== undefined) { S.scope.levels[+t.dataset.scopetarget].target = t.checked; save(); render(); return; }
   if (t.dataset.bind && t.dataset.bind.startsWith('scope.')) { const f = $('#scopeFig'); if (f) f.innerHTML = scopeFigHtml(); }
   if (t.id === 'dbFormula') { S.ui.dbFormula = +t.value; save(); }
@@ -1195,6 +1419,7 @@ document.addEventListener('click', async e => {
   if (t.closest('#tabs')) { S.ui.tab = t.dataset.tab; save(); render(); window.scrollTo(0, 0); return; }
   if (t.dataset.goto) { S.ui.tab = t.dataset.goto; save(); render(); window.scrollTo(0, 0); return; }
   if (t.dataset.copy !== undefined) return copy(t.dataset.copy);
+  if (t.dataset.guidepage && !t.closest('.modal-bg')) return openGuidePdf(+t.dataset.guidepage);
   if (t.dataset.copyrow !== undefined) return copy(S.queries.rows[+t.dataset.copyrow].keywords);
   if (t.dataset.toggle) { S.ui.open[t.dataset.toggle] = !S.ui.open[t.dataset.toggle]; save(); t.closest('.pcard').classList.toggle('open'); return; }
   if (t.dataset.setlabel !== undefined) { const p = S.patents.find(x => x.id === t.dataset.id); p.manualLabel = t.dataset.setlabel; save(); const y = scrollY; render(); scrollTo(0, y); return; }
@@ -1217,6 +1442,7 @@ document.addEventListener('click', async e => {
     }
     if (act === 'clearDocs') { if (!t.dataset.confirm) { t.dataset.confirm = 1; t.textContent = 'もう一度押すと全件削除'; return; } S.patents = []; }
     if (act.startsWith('db')) return dbHandle(act);
+    if (act === 'guideOpen') { openGuideModal(); return; }
     if (act === 'scopeAdd') { if (!S.scope) S.scope = { levels: [], strategy: '', note: '' }; S.scope.levels.push({ label: 'レベル' + (S.scope.levels.length + 1), title: '', desc: '', reason: '', priorArt: [], risk: '中', chance: '中', target: false }); }
     if (act === 'scopeDel') S.scope.levels.splice(i, 1);
     if (act === 'scopeUp' && i > 0) { const L = S.scope.levels; [L[i - 1], L[i]] = [L[i], L[i - 1]]; }
@@ -1291,6 +1517,32 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'btnScopeCopy': copy(scopeText()); break;
+    case 'btnGuide': openGuideModal(); break;
+    case 'btnEval': {
+      const st = $('#stEval'); t.disabled = true;
+      try {
+        const c = guide.crit;
+        const r = await askJSON(promptEval(c), st, 'complex');
+        const num = (v, max) => Math.max(0, Math.min(+max, Math.round((+v || 0) * 2) / 2));
+        const keys = (c.rightsItems || []).map(it => [it.key, it.max]);
+        const pick = o => Object.fromEntries(keys.map(([k, m]) => [k, num(o?.[k], m)]));
+        S.evaluation = {
+          note: S.evaluation?.note || '', penalties: S.evaluation?.penalties || {},
+          scores: pick(r.scores), scoreReasons: r.scoreReasons || {},
+          marketRank: (c.rankMatrix?.rows || []).includes(r.marketRank) ? r.marketRank : 'C', marketReason: String(r.marketReason || ''),
+          elements: (r.elements || []).map(e => ({ id: String(e.id), proof: PROOF.includes(e.proof) ? e.proof : 'やや困難', how: String(e.how || ''), reason: String(e.reason || '') })),
+          proofOverall: PROOF.includes(r.proofOverall) ? r.proofOverall : '', proofReason: String(r.proofReason || ''),
+          designAround: [].concat(r.designAround || []).map(String),
+          improvements: (r.improvements || []).map(m => ({ title: String(m.title || ''), detail: String(m.detail || ''), basedOn: [].concat(m.basedOn || []).map(String), effect: String(m.effect || ''), claimDraft: String(m.claimDraft || '') })),
+          embodiments: [].concat(r.embodiments || []).map(String),
+          scoresAfter: r.scoresAfter ? pick(r.scoresAfter) : null, afterComment: String(r.afterComment || ''),
+          levelEvals: (r.levelEvals || []).map(l => ({ label: String(l.label || ''), proof: String(l.proof || ''), comment: String(l.comment || '') })),
+          summary: String(r.summary || ''),
+        };
+        save(); render();
+      } catch (err) { st.textContent = errMsg(err); st.classList.add('err'); t.disabled = false; }
+      break;
+    }
     case 'btnDocx': {
       try { const blob = await buildDocx(); await offerFile(`特許検索結果_${S.project.title || '本願'}.docx`.slice(0, 120), blob, null); }
       catch (err) { toast('作成できませんでした: ' + err.message); }
